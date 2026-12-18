@@ -700,6 +700,19 @@ def _per_pack_limit(c: Ctx, packs: int) -> float:
     return per
 
 
+def _dropout_samples(c: Ctx, low: list[int], expected: float) -> list[int]:
+    """The low-limit samples that mean a pack is missing, rather than a BMS derate with every pack online.
+
+    A missing pack cuts the charge and discharge limits to the same value (or both to 0 on a comm loss).
+    A BMS derate (cold cells, low SOC) cuts only the discharge limit while every pack stays online.
+    """
+    limit, chg = c.log.f("maxDischgCurr"), c.log.f("maxChgCurr")
+    if not any(v is not None for v in chg):
+        return low
+    return [i for i in low if chg[i] is not None and chg[i] < expected * 0.97
+            and abs(limit[i] - chg[i]) <= expected * 0.03]
+
+
 def rule_battery_packs_online(c: Ctx) -> Check:
     packs = int(c.settings.get("pack_count") or 0)
     per = _per_pack_limit(c, packs)
@@ -713,16 +726,11 @@ def rule_battery_packs_online(c: Ctx) -> Check:
         return Check("battery_packs_online", "ok",
                      f"Discharge limit {expected:g} A all {'week' if len(c.days) > 1 else 'day'}"
                      + (f": all {packs} packs reporting" if packs else ""))
-    # A missing pack cuts the charge and discharge limits to the same value (or both to 0 on a comm loss).
-    # A BMS derate (cold cells, low SOC) cuts only the discharge limit while every pack stays online.
-    chg = c.log.f("maxChgCurr")
-    if any(v is not None for v in chg):
-        dropped = [i for i in low if chg[i] is not None and chg[i] < expected * 0.97
-                   and abs(limit[i] - chg[i]) <= expected * 0.03]
-        if not dropped:
-            first, last, worst = c.log.t[low[0]], c.log.t[low[-1]], min(limit[i] for i in low)
-            return _discharge_derate(c, low, limit, expected, worst, first, last, low[-1] + 1 < len(limit))
-        low = dropped
+    dropped = _dropout_samples(c, low, expected)
+    if not dropped:
+        first, last, worst = c.log.t[low[0]], c.log.t[low[-1]], min(limit[i] for i in low)
+        return _discharge_derate(c, low, limit, expected, worst, first, last, low[-1] + 1 < len(limit))
+    low = dropped
     first, last, worst = c.log.t[low[0]], c.log.t[low[-1]], min(limit[i] for i in low)
     recovered = low[-1] + 1 < len(limit)
     online = int(round(worst / per)) if per else None
@@ -1523,9 +1531,14 @@ def alarms(c: Ctx, checks: Sequence[Check], occ: dict[str, list[dict[str, Any]]]
     limit = c.log.f("maxDischgCurr")
     lows = [i for i, v in enumerate(limit) if v is not None and packs and per and v < packs * per * 0.97]
     if packs and per:
+        dropped = _dropout_samples(c, lows, packs * per)
+        lows = dropped or lows
         worst = min((limit[i] for i in lows), default=packs * per)
-        online = int(round(worst / per))
-        text = f"{packs}/{packs} online" if not lows else f"{packs - online} pack{'s' if packs - online != 1 else ''} out"
+        if dropped:
+            out = packs - int(round(worst / per))
+            text = f"{out} pack{'s' if out != 1 else ''} out"
+        else:
+            text = f"{packs}/{packs} online" + (", discharge limited" if lows else "")
         rows.append(row(f"Packs ({text})", len(_runs([i in set(lows) for i in range(len(limit))])) if lows else 0,
                         c.log.t[lows[0]] if lows else None, c.log.t[lows[-1]] if lows else None,
                         by["battery_packs_online"].severity, f"discharge limit {worst:g} A of {packs * per:g} A"))

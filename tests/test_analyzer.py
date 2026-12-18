@@ -571,3 +571,7 @@ def test_cold_derate_is_not_a_dropout():
     assert "not a dropout" in f["detail"]
     assert "offline" not in f["title"].lower()
     assert r["verdict"] != "act"
+    row = next(a for a in r["alarms"] if a["alarm"].startswith("Packs"))
+    assert row["alarm"] == "Packs (4/4 online, discharge limited)"
+    assert row["verdict"] == "info"
+    assert row["detail"] == "discharge limit 320 A of 800 A"
