@@ -69,6 +69,7 @@ class ReportSensor(ReportEntity, SensorEntity):
             "array_labels": report.get("array_labels"),
             "alarms": report.get("alarms", []),
             "temperatures": report.get("temperatures", []),
+            "temp_unit": report.get("temp_unit"),
             "mppt": report.get("mppt", []),
             "codes": report.get("codes", []),
             "counts": report.get("counts"),

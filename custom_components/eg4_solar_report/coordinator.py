@@ -66,6 +66,7 @@ from .const import (
     SEVERITY_ACT,
     VERDICT_ERROR,
     WEEKDAYS,
+    option_or_data,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -247,10 +248,10 @@ class ReportManager:
             "system_type": data.get(CONF_SYSTEM_TYPE),
             "parallel_count": int(data.get(CONF_PARALLEL_COUNT, 1)),
             "gridboss": data.get(CONF_GRIDBOSS, False),
-            "battery_kwh": opts.get(CONF_BATTERY_KWH) or data.get(CONF_BATTERY_KWH),
+            "battery_kwh": option_or_data(opts, data, CONF_BATTERY_KWH),
             "pack_count": int(opts.get(CONF_PACK_COUNT) or data.get(CONF_PACK_COUNT, 0)),
-            "pack_discharge_a": opts.get(CONF_PACK_DISCHARGE_A) or data.get(CONF_PACK_DISCHARGE_A),
-            "cell_v_max": opts.get(CONF_CELL_V_MAX) or data.get(CONF_CELL_V_MAX),
+            "pack_discharge_a": option_or_data(opts, data, CONF_PACK_DISCHARGE_A),
+            "cell_v_max": option_or_data(opts, data, CONF_CELL_V_MAX),
             "array_names": names,
             "mppt_limits_a": limits,
             "pv_max_v": data.get(CONF_PV_MAX_V) or None,
@@ -260,9 +261,8 @@ class ReportManager:
             "service_charge": data.get(CONF_SERVICE_CHARGE),
             "utility_name": data.get(CONF_UTILITY_NAME) or "your utility",
             "nominal_voltage": data.get(CONF_NOMINAL_VOLTAGE),
-            # An option, even 0 (automatic), wins over the value saved at setup
-            "hv_watch": opts[CONF_HV_WATCH] if CONF_HV_WATCH in opts else data.get(CONF_HV_WATCH),
-            "hv_act": opts[CONF_HV_ACT] if CONF_HV_ACT in opts else data.get(CONF_HV_ACT),
+            "hv_watch": option_or_data(opts, data, CONF_HV_WATCH),
+            "hv_act": option_or_data(opts, data, CONF_HV_ACT),
             "grid_protection": gridprot.interpret(self.grid_protection_raw, float(data.get(CONF_NOMINAL_VOLTAGE) or 240)),
             "known_issues": opts.get(OPT_KNOWN_ISSUES, ""),
             # From the EG4 Web Monitor integration when installed; otherwise the analyzer infers it

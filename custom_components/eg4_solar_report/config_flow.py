@@ -241,7 +241,10 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_system(self, user_input: dict[str, Any] | None = None):
         """Step 2b: inverters and system type."""
-        if user_input is not None:
+        errors: dict[str, str] = {}
+        if user_input is not None and not user_input.get(CONF_INVERTERS):
+            errors[CONF_INVERTERS] = "pick_inverter"
+        elif user_input is not None:
             self._data.update(user_input)
             serial = self._data[CONF_INVERTERS][0]
             # The EG4 Web Monitor integration's battery-bank sensors first, then the Monitor Center BMS
@@ -283,6 +286,7 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Required(CONF_GRIDBOSS, default=False): BooleanSelector(),
                 }
             ),
+            errors=errors,
         )
 
     async def async_step_battery(self, user_input: dict[str, Any] | None = None):

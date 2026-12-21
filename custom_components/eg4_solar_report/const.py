@@ -1,3 +1,8 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
 DOMAIN = "eg4_solar_report"
 
 DEFAULT_NAME = "EG4 Solar Report"
@@ -111,3 +116,8 @@ VERDICT_ERROR = "error"
 
 EVENT_REPORT_GENERATED = "eg4_solar_report_generated"
 SERVICE_GENERATE = "generate"
+
+
+def option_or_data(opts: Mapping[str, Any], data: Mapping[str, Any], key: str) -> Any:
+    """An option, even 0 (automatic), wins over the value saved at setup."""
+    return opts[key] if opts.get(key) is not None else data.get(key)

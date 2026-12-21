@@ -93,6 +93,7 @@
       "cannot_connect": "Could not reach the Monitor Center. Check the server and try again.",
       "no_plants": "This account has no stations.",
       "no_inverters": "No inverters were found on this station.",
+      "pick_inverter": "Tick at least one inverter.",
       "no_arrays": "Enter at least one array name.",
       "bad_mppt_limits": "Enter one number per array, in the same order as the names."
     },
