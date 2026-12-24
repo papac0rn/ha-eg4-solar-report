@@ -101,7 +101,7 @@ DAY_COUNTERS = frozenset({"ePv1Day", "ePv2Day", "ePv3Day", "eInvDay", "eChgDay",
 ENERGY_COLUMNS = DAY_COUNTERS | {"ePv1All", "ePv2All", "ePv3All", "eChgAll"}
 # Daily energy with no counter of its own -> the power it can be integrated from
 INTEGRATE_FROM = {"ePv1Day": "ppv1", "ePv2Day": "ppv2", "ePv3Day": "ppv3", "eInvDay": "pinv", "eToGridDay": "pToGrid",
-                  "eToUserDay": "pToUser", "eChgDay": "pCharge", "eDisChgDay": "pDisCharge"}
+                  "eToUserDay": "pToUser", "eChgDay": "pCharge", "eDisChgDay": "pDisCharge", "eRecDay": "prec"}
 # Without these a report would show made-up zeros, so it stops and names what is missing
 REQUIRED_COLUMNS = {"vacr": "Grid voltage", "SOC(%)": "State of charge", "ppv1": "PV1 power", "pinv": "AC power",
                     "pToUser": "Grid import power", "pToGrid": "Grid export power"}
