@@ -13,7 +13,7 @@ from .entity import ReportEntity
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    manager: ReportManager = hass.data[DOMAIN][entry.entry_id]
+    manager: ReportManager = entry.runtime_data
     async_add_entities([ActionNeededBinarySensor(manager, entry)])
 
 

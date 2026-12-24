@@ -80,6 +80,10 @@ OPT_NOTIFY_SEVERITIES = "notify_severities"
 OPT_KNOWN_ISSUES = "known_issues"
 OPT_FLOOR_ENTITY = "floor_entity"  # optional: an entity holding the normal on-grid floor %
 OPT_REPORT_LOCATION = "report_location"  # "new", "none", or a dashboard url_path ("lovelace" = Overview)
+OPT_DATA_SOURCE = "data_source"  # "export" (Monitor Center .xls) or "recorder" (local HA Recorder)
+DATA_SOURCE_EXPORT = "export"
+DATA_SOURCE_RECORDER = "recorder"
+DATA_SOURCES = [DATA_SOURCE_EXPORT, DATA_SOURCE_RECORDER]
 
 # Temperature thresholds (°C): sensor class -> (watch, act). No published FlexBOSS heatsink derate point was found
 # (EG4 docs, pylxpweb); 95/105 leaves room above a 93 °C summer peak that was normal. Editable in options.

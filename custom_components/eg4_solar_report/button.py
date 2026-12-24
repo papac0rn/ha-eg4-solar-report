@@ -119,7 +119,7 @@ async def async_create_dashboard(hass: HomeAssistant, entry: ConfigEntry) -> Non
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    manager: ReportManager = hass.data[DOMAIN][entry.entry_id]
+    manager: ReportManager = entry.runtime_data
     async_add_entities([GenerateReportButton(manager, entry), CreateDashboardButton(manager, entry)])
 
 
