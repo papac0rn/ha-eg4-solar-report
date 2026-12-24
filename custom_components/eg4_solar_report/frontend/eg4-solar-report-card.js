@@ -254,7 +254,7 @@ class Eg4SolarReportCard extends HTMLElement {
         <td class="l">${esc(c.check)}</td><td class="l">${esc(c.result)}</td></tr>`).join("")}</table></div></details>`;
 
     const gen = a.generated_at ? new Date(a.generated_at).toLocaleString() : "";
-    const footer = `<footer>Generated ${esc(gen)}${a.trigger ? ` · ${esc(a.trigger)}` : ""}. From your inverter's Monitor Center log; energy figures are the inverter's day counters.</footer>`;
+    const footer = `<footer>Generated ${esc(gen)}${a.trigger ? ` · ${esc(a.trigger)}` : ""}. From ${a.data_source === "recorder" ? "your Home Assistant history" : "your inverter's Monitor Center log"}; energy figures are the inverter's day counters.</footer>`;
 
     root.innerHTML = `<style>${CSS}</style><div class="page"><div class="wrap">
       ${header}${verdictHtml}${stats}<div class="two">${alarms}${temps}</div>${findings}${charts}${daily}${todo}${checks}${footer}
