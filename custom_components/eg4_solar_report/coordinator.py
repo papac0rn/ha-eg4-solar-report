@@ -17,7 +17,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import analyzer, charts, gridprot, ha_eg4
+from . import analyzer, charts, gridprot, ha_eg4, recorder_source, throttle
 from .api import Eg4AuthError, Eg4Error, Eg4MonitorClient
 from .const import (
     DOMAIN,
@@ -48,6 +48,9 @@ from .const import (
     DEFAULT_WEEKLY_TIME,
     EVENT_REPORT_GENERATED,
     OPT_KNOWN_ISSUES,
+    DATA_SOURCE_EXPORT,
+    DATA_SOURCE_RECORDER,
+    OPT_DATA_SOURCE,
     OPT_FLOOR_ENTITY,
     OPT_NOTIFY_SERVICE,
     OPT_NOTIFY_SEVERITIES,
@@ -73,6 +76,8 @@ _LOGGER = logging.getLogger(__name__)
 
 # Grid-protection voltage limits and Volt-Watt curves rarely change; refresh every 30 days or on firmware change
 GRID_PROT_CACHE_TTL = timedelta(days=30)
+# After an incomplete read, wait a day before asking for the missing part again
+GRID_PROT_RETRY = timedelta(days=1)
 
 
 class ReportManager:
@@ -96,6 +101,9 @@ class ReportManager:
         # Last firmware seen, and the most recent change, so a behaviour shift can be tied to an update
         self.firmware: str | None = None
         self.firmware_changed: dict[str, str] | None = None
+        # Days each warning or fault code came up on, so a report can tell a one-off from a pattern
+        self.code_history: dict[str, list[str]] = {}
+        self._guard = throttle.RequestGuard()
         self.error: str | None = None
         self.last_generated: datetime | None = None
         self.charts: dict[str, bytes] = charts.render_placeholders()
@@ -129,6 +137,8 @@ class ReportManager:
         self.report = saved.get("report")
         self.firmware = saved.get("firmware")
         self.firmware_changed = saved.get("firmware_changed")
+        self.code_history = saved.get("code_history") or {}
+        self._guard.restore(saved.get("request_guard"))
         self.grid_protection_raw = saved.get("grid_protection_raw") or {}
         if saved.get("grid_protection_updated"):
             self.grid_protection_updated = dt_util.parse_datetime(saved["grid_protection_updated"])
@@ -148,6 +158,8 @@ class ReportManager:
             "charts": {k: v.decode("utf-8") for k, v in self.charts.items()},
             "firmware": self.firmware,
             "firmware_changed": self.firmware_changed,
+            "code_history": self.code_history,
+            "request_guard": self._guard.as_dict(),
             "grid_protection_raw": self.grid_protection_raw,
             "grid_protection_updated": (
                 self.grid_protection_updated.isoformat() if self.grid_protection_updated else None
@@ -281,6 +293,7 @@ class ReportManager:
             **self._off_grid_cutoff(),
             "firmware": self.firmware,
             "firmware_changed": self.firmware_changed,
+            "code_history": self.code_history,
             "temp_unit": opts.get(OPT_TEMP_UNIT)
             or ("f" if self.hass.config.units.temperature_unit == UnitOfTemperature.FAHRENHEIT else "c"),
             **{
@@ -295,7 +308,6 @@ class ReportManager:
         now = dt_util.utcnow()
         cache_fresh = (
             not force
-            and bool(self.grid_protection_raw)
             and self.grid_protection_updated is not None
             and (now - self.grid_protection_updated) < GRID_PROT_CACHE_TTL
         )
@@ -305,9 +317,11 @@ class ReportManager:
             except Eg4Error as err:
                 _LOGGER.debug("Grid-protection read failed: %s", err)
                 return
-            if raw:
-                self.grid_protection_raw = raw
-                self.grid_protection_updated = now
+            self.grid_protection_raw = {**self.grid_protection_raw, **raw}
+            # Only a complete read is worth keeping for 30 days
+            self.grid_protection_updated = (
+                now if raw and self.client.last_read_complete else now - GRID_PROT_CACHE_TTL + GRID_PROT_RETRY
+            )
             return
         # Static grid limits are cached; only refresh the 1 SOC block if HA entities don't already supply live cut-offs
         has_live_floor = bool(self.entry.options.get(OPT_FLOOR_ENTITY)) or ha_eg4.soc_floor(self.hass, serial) is not None
@@ -322,9 +336,36 @@ class ReportManager:
         if soc_raw:
             self.grid_protection_raw = {**self.grid_protection_raw, **soc_raw}
 
+    async def _async_get_export(self, serial: str, start: date, end: date) -> bytes:
+        """Download the log, but not twice for the same press and not while EG4 is refusing requests."""
+        now = dt_util.utcnow()
+        key = (serial, start, end)
+        if (content := self._guard.reusable(key, now)) is not None:
+            return content
+        if until := self._guard.waiting_until(now):
+            raise Eg4Error(
+                f"EG4 refused the last request. Waiting until {dt_util.as_local(until):%H:%M} before asking again, "
+                "because asking too often can lock an account out."
+            )
+        try:
+            content = await self.client.async_download_export(serial, start, end)
+        except Eg4AuthError:
+            # Not saved: signing in again reloads the integration, and that should work straight away
+            self._guard.refused(now)
+            raise
+        except (Eg4Error, TimeoutError) as err:
+            self._guard.refused(now)
+            await self._async_save()
+            raise Eg4Error(str(err) or "EG4 did not answer in time") from err
+        self._guard.answered(key, now, content)
+        return content
+
     async def async_generate(
         self, period: str | None = None, end_date: date | None = None, trigger: str = "manual"
     ) -> None:
+        # A second press while a report is being built would only queue the same download again
+        if trigger == "manual" and self._lock.locked():
+            return
         period = period or self.period
         end_date = end_date or self.end_date
         start, end = self.report_range(period, end_date)
@@ -335,21 +376,35 @@ class ReportManager:
             had_error = self.error is not None
             try:
                 primary = self.entry.data[CONF_INVERTERS][0]
-                # analyzer.build_report currently analyzes the primary inverter only; skip extra cloud downloads
-                exports: dict[str, list[bytes]] = {
-                    primary: [await self.client.async_download_export(primary, start, end)]
-                }
+                data_source = self.entry.options.get(OPT_DATA_SOURCE, DATA_SOURCE_EXPORT)
                 fw = ha_eg4.firmware(self.hass, primary)
                 fw_changed = bool(fw and self.firmware and fw != self.firmware)
                 if fw_changed:
-                    self.firmware_changed = {"from": self.firmware, "to": fw, "date": dt_util.now().strftime("%b %d")}
+                    today = dt_util.now()
+                    self.firmware_changed = {
+                        "from": self.firmware, "to": fw, "date": today.strftime("%b %d"), "on": today.date().isoformat()
+                    }
+                    # An update can reset the grid limits, so read them again even if this run can't
+                    self.grid_protection_updated = None
                 if fw:
                     self.firmware = fw
-                await self._async_refresh_grid_protection(primary, force=fw_changed)
-                settings = self._settings()
-                report = await self.hass.async_add_executor_job(
-                    analyzer.build_report, exports, settings, start, end
-                )
+                if data_source == DATA_SOURCE_RECORDER:
+                    # No extra EG4 requests: build rows from the history of EG4 Web Monitor's sensors
+                    rows = await recorder_source.async_fetch_rows(self.hass, primary, start, end)
+                    settings = self._settings()
+                    report = await self.hass.async_add_executor_job(
+                        analyzer.build_report_from_rows, rows, settings, start, end
+                    )
+                else:
+                    # analyzer.build_report currently analyzes the primary inverter only; skip extra cloud downloads
+                    exports: dict[str, list[bytes]] = {
+                        primary: [await self._async_get_export(primary, start, end)]
+                    }
+                    await self._async_refresh_grid_protection(primary, force=fw_changed)
+                    settings = self._settings()
+                    report = await self.hass.async_add_executor_job(
+                        analyzer.build_report, exports, settings, start, end
+                    )
                 rendered = await self.hass.async_add_executor_job(
                     charts.render_all, report.pop("_chart_series", report.get("series")),
                     {**settings, **report.get("thresholds", {})},
@@ -371,6 +426,8 @@ class ReportManager:
 
             report["period"] = period
             report["trigger"] = trigger
+            report["data_source"] = data_source
+            self.code_history = analyzer.merge_code_history(self.code_history, report.get("codes", []), dt_util.now().date())
             self.report = report
             self.charts = rendered
             self.charts_updated = dt_util.utcnow()

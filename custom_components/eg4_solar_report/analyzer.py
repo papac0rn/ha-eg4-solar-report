@@ -20,7 +20,7 @@ import math
 import statistics
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from . import codes
 from .const import ANSI_SERVICE_LIMIT_V, ASSUMED_TRIP_V, HV_WATCH_MARGIN_V, TEMP_THRESHOLDS
@@ -187,7 +187,7 @@ class Log:
         return len(self.rows)
 
     def has(self, col: str) -> bool:
-        return bool(self.rows) and col in self.rows[0]
+        return any(col in r for r in self.rows)
 
     def f(self, col: str) -> list[float | None]:
         if col not in self._cache:
@@ -329,6 +329,8 @@ class Ctx:
     battery_kwh: float | None = None
     soc_floor: float | None = None
     soc_floor_source: str = ""
+    # First sample today's floor can be checked against; below it earlier means the floor was lower then
+    soc_floor_from: int = 0
     notes: list[Check] = field(default_factory=list)
     chart_notes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
@@ -383,7 +385,8 @@ def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ct
     vacr, freq = log.f("vacr"), log.f("fac")
     status = [s.lower() for s in log.text("Status")]
     ctx.grid_ok = [
-        v is not None and v > 0.75 * ctx.nominal_v and (f is None or f > 0.9 * ctx.nominal_f)
+        # A missing voltage reading is not evidence of an outage
+        (v is None or v > 0.75 * ctx.nominal_v) and (f is None or f > 0.9 * ctx.nominal_f)
         and not ("off" in s and "grid" in s)
         for v, f, s in zip(vacr, freq, status)
     ]
@@ -445,6 +448,9 @@ def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ct
     else:
         ctx.soc_floor = _infer_soc_floor(log)
         ctx.soc_floor_source = "seen in the log" if ctx.soc_floor is not None else ""
+    if ctx.soc_floor is not None:
+        under = [i for i, v in enumerate(soc) if v is not None and v < ctx.soc_floor - 1 and ctx.grid_ok[i]]
+        ctx.soc_floor_from = under[-1] + 1 if under else 0
     return ctx
 
 
@@ -913,22 +919,28 @@ def rule_battery_soh(c: Ctx) -> Check:
                  action="Compare with earlier reports; a falling SOH on one pack is a warranty question for EG4.")
 
 
+BIG_LOAD_KW = 9  # about the draw of an EV charger
+
+
 def rule_battery_grid_carrying_load(c: Ctx) -> Check:
     log = c.log
     load, dis, soc = log.kw("pLoad"), log.kw("pDisCharge"), log.f("SOC(%)")
     if not _vals(load):
         return Check("battery_grid_carrying_load", "no_data", "No data (load power not logged)")
     blocks = []
-    for a, b in _runs([(v or 0) >= 9 for v in load]):
+    for a, b in _runs([(v or 0) >= BIG_LOAD_KW for v in load]):
         minutes = (log.t[b] - log.t[a]).total_seconds() / 60 + log.interval
         if minutes < 10:
             continue
-        bought = sum((c.import_kw[i] or 0) for i in range(a, b + 1)) * log.interval / 60
+        # Only what the load itself took: the grid may be charging the battery at the same time
+        bought = sum(min(c.import_kw[i] or 0, load[i] or 0) for i in range(a, b + 1)) * log.interval / 60
         batt = max((dis[i] or 0) for i in range(a, b + 1))
         socs = _vals(soc[i] for i in range(a, b + 1))
         blocks.append({
             "start": log.t[a], "end": log.t[b], "peak": max(load[i] or 0 for i in range(a, b + 1)),
             "bought": bought, "battery_kw": batt, "soc": min(socs) if socs else None,
+            "spare": min(max(min(socs) - c.soc_floor, 0) / 100 * c.battery_kwh, bought)
+            if socs and c.soc_floor is not None and c.battery_kwh else None,
         })
     if not blocks:
         return Check("battery_grid_carrying_load", "ok", "No large loads carried by the grid")
@@ -945,12 +957,25 @@ def rule_battery_grid_carrying_load(c: Ctx) -> Check:
                   if held_out else ""))
     if bought <= 1.5 * len(blocks):
         return Check("battery_grid_carrying_load", "ok", result, facts=facts)
+    # The same stored energy can't cover two loads, so count each day's best block once
+    best: dict[date, float] = {}
+    for b in blocks:
+        if b["spare"] is not None:
+            best[b["start"].date()] = max(best.get(b["start"].date(), 0), b["spare"])
+    spare = sum(best.values())
+    if not best:
+        action = "None."
+    elif spare < 2:
+        summary += "The battery was already at or near its floor, so it had little to add. "
+        action = "None."
+    else:
+        action = (f"None, unless you'd rather let the battery help. It had up to {spare:.0f} kWh above its floor to give"
+                  + (f", worth about ${spare * rate:.2f} at your grid rate before the cost of refilling it." if rate else "."))
     return Check(
         "battery_grid_carrying_load", "info", result,
         title="The grid carried big loads while the battery sat out",
         detail=summary + f"The grid supplied {bought:.1f} kWh during them.",
-        action="None, unless you'd rather let the battery help with EV charging on cloudy days"
-               + (f"; that would have saved about ${bought * rate:.2f}." if rate else "."),
+        action=action,
         facts=facts,
     )
 
@@ -969,6 +994,42 @@ def _context(c: Ctx, a: int, b: int) -> str | None:
         if status[i] != status[i - 1] and 4 <= c.log.t[i].hour <= 10 and (pv[i] or 0) > (pv[i - 1] or 0):
             return "the sunrise mode change"
     return None
+
+
+HISTORY_DAYS = 30
+REPEAT_DAYS = 3
+
+
+# How long to remember the days on which a warning or fault code came up
+CODE_HISTORY_DAYS = 400
+
+
+def merge_code_history(
+    history: dict[str, list[str]], report_codes: list[dict[str, Any]], today: date
+) -> dict[str, list[str]]:
+    """Add the days this report saw each code on; the same day is only ever kept once."""
+    oldest = (today - timedelta(days=CODE_HISTORY_DAYS)).isoformat()
+    merged = {code: set(days) for code, days in history.items()}
+    for row in report_codes:
+        if row.get("days"):
+            merged.setdefault(row["code"], set()).update(row["days"])
+    kept = {code: sorted(d for d in days if d >= oldest) for code, days in merged.items()}
+    return {code: days for code, days in kept.items() if days}
+
+
+def _times(n: int) -> str:
+    return "once" if n == 1 else "twice" if n == 2 else f"{n} times"
+
+
+def _seen_on(c: Ctx, label: str, today: Iterable[date]) -> list[date]:
+    """Days in the 30 up to the end of this report on which a code came up, from this report and earlier ones."""
+    days = set(today)
+    for text in (c.settings.get("code_history") or {}).get(label, ()):
+        try:
+            days.add(date.fromisoformat(text))
+        except (TypeError, ValueError):
+            continue
+    return sorted(d for d in days if c.end - timedelta(days=HISTORY_DAYS) < d <= c.end)
 
 
 def code_occurrences(c: Ctx, kind: str) -> list[dict[str, Any]]:
@@ -1000,7 +1061,16 @@ def code_occurrences(c: Ctx, kind: str) -> list[dict[str, Any]]:
                    else f"{label} lasted {_hours(max(minutes))}") + ", so it is not a one-off."
         else:
             verdict = "info" if info.severity == "watch" else "watch"
-            why = f"{label} {len(runs)} time(s), up to {_hours(max(minutes))}."
+            why = f"{label} {_times(len(runs))}, " + ("for " if len(runs) == 1 else "up to ") + f"{_hours(max(minutes))}."
+        # Codes the grid explains don't point at the equipment, so they don't count towards a pattern
+        own = sorted({c.log.t[a].date() for (a, _b), x in zip(runs, contexts) if not (x or "").startswith("a grid")})
+        seen = _seen_on(c, label, own)
+        repeating = info is not None and bool(own) and len(seen) >= REPEAT_DAYS
+        if repeating:
+            if SEVERITY_ORDER[verdict] < SEVERITY_ORDER["watch"]:
+                verdict = "watch"
+            shown = ", ".join(_day(d) for d in seen[-6:])
+            why += f" It has come up on {len(seen)} days in the last {HISTORY_DAYS} ({shown}), so it is a pattern."
         first, last = c.log.t[runs[0][0]], c.log.t[runs[-1][1]]
         out.append({
             "code": label, "kind": kind, "bit": bit,
@@ -1011,8 +1081,10 @@ def code_occurrences(c: Ctx, kind: str) -> list[dict[str, Any]]:
             "source": info.source if info else "unknown",
             "count": len(runs), "minutes": round(sum(minutes)),
             "first": first.isoformat(), "last": last.isoformat(),
-            "classification": "transient" if transient else "persistent" if persistent else "recurring",
+            "classification": "transient" if transient else "persistent" if persistent
+            else "single" if len(runs) == 1 else "recurring",
             "verdict": verdict, "why": why,
+            "days": [d.isoformat() for d in own], "days_30": len(seen), "repeating": repeating,
         })
     return out
 
@@ -1025,13 +1097,21 @@ def _code_check(c: Ctx, check_id: str, kind: str) -> Check:
     occ = code_occurrences(c, kind)
     if not occ:
         return Check(check_id, "ok", f"Every {word} code 0x0")
-    worst = max(occ, key=lambda o: SEVERITY_ORDER[o["verdict"]])
-    result = "; ".join(f"{o['code']} ×{o['count']} {o['classification']}" for o in occ)
+    occ = sorted(occ, key=lambda o: (-SEVERITY_ORDER[o["verdict"]], not o["repeating"]))
+    worst = occ[0]
+    result = "; ".join(f"{o['code']} {_times(o['count'])}, {_hours(o['minutes'])}"
+                       + (f", {o['days_30']} days in the last {HISTORY_DAYS}" if o["repeating"] else "") for o in occ)
+    if worst["repeating"]:
+        title = f"{worst['code']} {worst['name']}: {worst['days_30']} days in the last {HISTORY_DAYS}"
+    elif len(occ) == 1:
+        title = f"{worst['code']} {worst['name']}"
+    else:
+        title = f"{len(occ)} {word} codes, worst {worst['code']}"
     if worst["verdict"] == "ok":
         return Check(check_id, "ok", result, facts=[(o["code"], o["why"]) for o in occ])
     return Check(
         check_id, worst["verdict"], result,
-        title=f"{worst['code']} {worst['name']}" if len(occ) == 1 else f"{len(occ)} {word} codes, worst {worst['code']}",
+        title=title,
         detail=" ".join(f"{o['code']} {o['name']}: {o['why']} {o['meaning']}" for o in occ),
         action=worst["action"],
         facts=[(o["code"], f"{o['name']} · {o['count']}× · {_hours(o['minutes'])} · {o['verdict']}") for o in occ],
@@ -1281,7 +1361,7 @@ def rule_arrays_balance(c: Ctx) -> Check:
         return Check("arrays_balance", "no_data", "No data (PV power not logged)")
     spells, compared = _low_spells(c)
     if not compared:
-        return Check("arrays_balance", "ok", "Not enough clear days to compare yet",
+        return Check("arrays_balance", "no_data", "Not checked: not enough clear days to compare yet",
                      detail="Each array is compared with its own usual output in clear sun, which needs at least "
                             f"{MIN_BASELINE_DAYS} earlier clear days in the report.")
     n = len(labels) - 1
@@ -1363,6 +1443,12 @@ def rule_arrays_open_string(c: Ctx) -> Check:
 def rule_data_gaps(c: Ctx) -> Check:
     log = c.log
     gaps = [(i, d) for i, d in enumerate(log.diffs) if d > 3 * log.interval]
+    late = (c.days[0] - c.start).days
+    if late > 0 and not gaps:
+        return Check("data_gaps", "info", f"Log starts {_day(c.days[0])}", title="Part of the period isn't logged",
+                     detail=f"The report covers {_day(c.start)} to {_day(c.end)}, but the first sample is on "
+                            f"{_day(c.days[0])}. Totals only count the days that were logged.",
+                     action="For a full period, keep more history or pick a later end date.")
     if not gaps:
         return Check("data_gaps", "ok", f"No gaps; samples every {log.interval:.0f} min")
     total = sum(d for _i, d in gaps)
@@ -1378,7 +1464,7 @@ def rule_data_gaps(c: Ctx) -> Check:
         detail=f"No samples between {_hm(a)} and {_hm(b)} on {_day(a)}."
                + (" Energy counters kept advancing across the gap, so the inverter ran normally and only the data "
                   "upload dropped out." if ran else ""),
-        action="Check the inverter's Wi-Fi dongle signal if gaps repeat.",
+        action="Check the inverter's Wi-Fi dongle signal." if len(gaps) >= 3 or longest >= 60 else "None.",
         facts=[(f"{_day(log.t[i])} {_hm(log.t[i])}", _hours(d)) for i, d in gaps[:6]],
     )
 
@@ -1392,11 +1478,14 @@ def rule_data_counter_crosscheck(c: Ctx) -> Check:
     for k in range(1, len(c.array_names) + 1):
         v = log.f(f"ePv{k}Day")[0]
         first += v or 0
-    life = 0.0
+    life, logged = 0.0, False
     for k in range(1, len(c.array_names) + 1):
         vals = _vals(log.f(f"ePv{k}All"))
+        logged = logged or bool(vals)
         if len(vals) >= 2:
             life += vals[-1] - vals[0]
+    if logged and life <= 0:
+        return Check("data_counter_crosscheck", "ok", "No PV energy yet to compare")
     if life <= 0:
         return Check("data_counter_crosscheck", "no_data", "No data (PV lifetime counters not logged)")
     day_energy = day_sum - first
@@ -1440,15 +1529,15 @@ def _notes(c: Ctx) -> list[Check]:
                            title="Overnight baseload",
                            detail=f"The house draws a steady {lo:.2f}"
                                   + (f"–{hi:.2f}" if round(hi, 2) != round(lo, 2) else "")
-                                  + f" kW at night, about {statistics.fmean(nightly) * 24:.0f} kWh a day if it ran all "
+                                  + f" kW between midnight and 5 AM, about {statistics.fmean(nightly) * 24:.0f} kWh a day if it ran all "
                                   "day. It is the largest single lever on how deep the battery cycles."))
     if c.soc_floor is not None:
         soc = log.f("SOC(%)")
-        hits = [i for i, v in enumerate(soc) if v is not None and v <= c.soc_floor]
+        hits = [i for i, v in enumerate(soc) if v is not None and v <= c.soc_floor and i >= c.soc_floor_from]
         if hits:
             i = hits[0]
             notes.append(Check("note_low_soc", "info", "",
-                               title=f"Low-SOC morning, {_day(log.t[i])}",
+                               title=f"Battery at its floor, {_day(log.t[i])}",
                                detail=f"The bank reached its {c.soc_floor:g}% floor at {_hm(log.t[i])} on "
                                       f"{_day(log.t[i])} and the grid covered the shortfall. It did what it is set to do."))
             c.chart_notes.setdefault("soc", []).append(
@@ -1488,6 +1577,11 @@ TEMP_SENSORS = (
 )
 
 
+def _stuck(vals: Sequence[float]) -> bool:
+    """Some inverters log the battery temperature as one fixed number, which isn't a reading."""
+    return len(vals) > 50 and min(vals) == max(vals)
+
+
 def temperatures(c: Ctx) -> list[dict[str, Any]]:
     rows = []
     gap = radiator_gap(c)
@@ -1502,8 +1596,8 @@ def temperatures(c: Ctx) -> list[dict[str, Any]]:
         watch, act = _temp_limits(c, cls)
         status = "act" if top >= act else "watch" if top >= watch else "ok"
         note = ""
-        if len(v) > 50 and min(v) == top:
-            note = f"the export reads {_t(c, top)} the whole period, so this column may not carry the live reading"
+        if col == "tBat" and _stuck(v):
+            continue
         if cls == "cell" and min(v) < 0:
             status, note = "act", "below freezing; the BMS limits charging"
         if col == "tradiator1" and gap is not None:
@@ -1665,6 +1759,9 @@ def soc_tile(c: Ctx) -> dict[str, str]:
         return {"label": "Battery SOC", "value": "–", "sub": ""}
     parts = [f"low {_day(low_t)} {_hm(low_t)}"]
     if c.soc_floor is not None:
+        if c.soc_floor_from:
+            parts.append(f"floor now {c.soc_floor:g} %, lower earlier in the period")
+            return {"label": "Battery SOC", "value": f"{low:.0f} → {top:.0f} %", "sub": " · ".join(parts)}
         n = _floor_nights(c)
         parts.append(f"floor {c.soc_floor:g} %" + ("" if c.soc_floor_source == "inverter" else " (seen in the log)"))
         parts.append(f"reached the floor on {n} night{'s' if n != 1 else ''} (reserve held)" if n else "floor not reached")
@@ -1672,7 +1769,9 @@ def soc_tile(c: Ctx) -> dict[str, str]:
 
 
 def _night_load_kw(c: Ctx) -> float | None:
-    vals = [v for ts, v in zip(c.log.t, c.log.kw("pLoad")) if v is not None and (ts.hour >= 19 or ts.hour < 7)]
+    """Average 7 PM-7 AM load, leaving out EV-size loads: nobody charges a car from the battery in an outage."""
+    vals = [v for ts, v in zip(c.log.t, c.log.kw("pLoad"))
+            if v is not None and v < BIG_LOAD_KW and (ts.hour >= 19 or ts.hour < 7)]
     return statistics.fmean(vals) if len(vals) >= 6 else None
 
 
@@ -1715,15 +1814,21 @@ def backup_note(c: Ctx) -> Check | None:
     detail = (f"At {b['soc']:.0f} % the bank holds {b['kwh']:.0f} kWh above {cut}. At this period's normal overnight "
               f"load of {b['night_kw']:.2f} kW that is about {b['hours']:.0f} hours.")
     if "floor_hours" in b:
-        detail += (f" Even at the {b['floor']:g} % on-grid floor, the lowest it normally runs to, it would carry about "
+        detail += (f" Even at the {b['floor']:g} % on-grid floor it would carry about "
                    f"{b['floor_hours']:.0f} hours.")
-    detail += " This is at normal overnight load; outage load-shedding is not counted."
+    detail += (f" That load is the 7 PM-7 AM average without EV-size loads ({BIG_LOAD_KW} kW or more), so it is higher "
+               "than the steady baseload; outage load-shedding is not counted.")
     return Check("note_backup", "info", "", title="Backup readiness", detail=detail)
 
 
-def _firmware_chips(settings: dict[str, Any]) -> list[dict[str, str]]:
+def _firmware_chips(settings: dict[str, Any], start: date, end: date) -> list[dict[str, str]]:
+    """Mention a firmware change only on reports that cover it (or end the day before it was noticed)."""
     ch = settings.get("firmware_changed") or {}
-    if ch.get("from") and ch.get("to"):
+    try:
+        on = date.fromisoformat(ch.get("on") or "")
+    except ValueError:
+        return []
+    if ch.get("from") and ch.get("to") and start <= on <= end + timedelta(days=1):
         return [{"label": f"Firmware changed {ch['from']} → {ch['to']} ({ch.get('date', '')})".replace(" ()", ""),
                  "status": "info"}]
     return []
@@ -1810,7 +1915,8 @@ def _summary(c: Ctx, checks: Sequence[Check], verdict: str) -> tuple[str, str]:
     faults = next(x for x in checks if x.id == "inverter_faults")
     span = "week" if len(c.days) >= 6 else "day" if len(c.days) == 1 else "stretch"
     lead = {"healthy": "Good", "watch": "Mostly good", "act": "Needs attention this"}[verdict]
-    first = (f"{lead} {span}. {pv:.0f} kWh harvested"
+    pv_logged = any(_vals(c.log.f(f"ePv{k}Day")) for k in (1, 2, 3))
+    first = (f"{lead} {span}. " + (f"{pv:.0f} kWh harvested" if pv_logged else "PV energy not logged")
              + (f", {(1 - imp / load) * 100:.1f} % self-supplied" if load else "")
              + (", zero faults." if faults.severity == "ok" else ("" if faults.severity == "no_data" else ", with inverter faults.")))
     worst = sorted((x for x in checks if x.severity in ("act", "watch")),
@@ -1821,11 +1927,13 @@ def _summary(c: Ctx, checks: Sequence[Check], verdict: str) -> tuple[str, str]:
 
 
 def _chips(checks: Sequence[Check], alarm_rows: Sequence[dict[str, Any]]) -> list[dict[str, str]]:
-    """Verdict chips: the alarm panel's rows first, so the headline and the panel always agree."""
+    """Verdict chips: what stands out. A clear alarm stays in the alarm panel; four clear ones get one chip."""
     short = {"Fault codes": "Fault codes", "Warning codes": "Warning codes", "BMS alarms": "BMS events",
              "Grid events": "Grid outages"}
     chips = [{"label": f"{short[r['alarm']]} {r['count']}", "status": r["verdict"]}
-             for r in alarm_rows if r["alarm"] in short]
+             for r in alarm_rows if r["alarm"] in short and (r["count"] or r["verdict"] != "ok")]
+    if not chips:
+        chips = [{"label": "No faults, warnings or outages", "status": "ok"}]
     covered = {"inverter_faults", "inverter_warnings", "grid_outages"}
     for x in sorted(checks, key=lambda x: -SEVERITY_ORDER[x.severity]):
         if x.severity not in ("ok", "no_data") and x.id not in covered:
@@ -1847,7 +1955,7 @@ def _series(c: Ctx) -> dict[str, Any]:
         "rad1": log.f("tradiator1"),
         "rad2": log.f("tradiator2"),
         "rad3": log.f("tradiator3"),
-        "tbat": log.f("tBat"),
+        "tbat": [None] * len(log) if _stuck(_vals(log.f("tBat"))) else log.f("tBat"),
         "soc_floor": c.soc_floor,
         "bars": {
             "cats": [d["day"] for d in c.daily],
@@ -1949,7 +2057,7 @@ def build_report_from_rows(
         "verdict": verdict,
         "summary": summary,
         "detail": detail,
-        "chips": _chips(checks, alarm_rows) + _firmware_chips(settings),
+        "chips": _chips(checks, alarm_rows) + _firmware_chips(settings, start, end),
         "range": {"start": start.isoformat(), "end": end.isoformat()},
         "through": log.t[-1].isoformat(),
         "samples": len(log),

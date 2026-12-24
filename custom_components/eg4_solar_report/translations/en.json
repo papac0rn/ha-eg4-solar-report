@@ -123,7 +123,8 @@
           "report_location": "Report location",
           "hv_watch": "High-voltage Watch threshold",
           "hv_act": "High-voltage Act threshold (inverter trip)",
-          "floor_entity": "Normal battery floor (optional)"
+          "floor_entity": "Normal battery floor (optional)",
+          "data_source": "Data source"
         },
         "data_description": {
           "weekly_day": "The weekly report covers the 7 days ending on this day.",
@@ -137,7 +138,8 @@
           "report_location": "Where the report page goes. Changing it adds the report there; it doesn't remove it from the old place.",
           "hv_watch": "0 = automatic: 4 V under the trip. Or set a voltage.",
           "hv_act": "0 = automatic: read from your inverter's own over-voltage setting (264 V is assumed if it can't be read). Set a voltage only to override it.",
-          "floor_entity": "An entity that holds your normal on-grid floor %, for example a reserve helper. Use it if automations raise the inverter's floor for a while (EV charging, storm holds). Leave empty to use the inverter's setting."
+          "floor_entity": "An entity that holds your normal on-grid floor %, for example a reserve helper. Use it if automations raise the inverter's floor for a while (EV charging, storm holds). Leave empty to use the inverter's setting.",
+          "data_source": "Monitor Center export downloads the full .xls log (most complete). Home Assistant history builds the report from the sensors EG4 Web Monitor already keeps, so the report makes no extra requests to EG4. EG4 Web Monitor keeps its own connection to EG4 as before."
         }
       },
       "temperatures": {
@@ -189,6 +191,12 @@
       "options": {
         "f": "Fahrenheit (°F)",
         "c": "Celsius (°C)"
+      }
+    },
+    "data_source": {
+      "options": {
+        "export": "Monitor Center export (cloud .xls)",
+        "recorder": "Home Assistant history (no extra EG4 requests, needs EG4 Web Monitor)"
       }
     }
   },

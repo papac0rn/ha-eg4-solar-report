@@ -16,7 +16,7 @@ from .entity import ReportEntity
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    manager: ReportManager = hass.data[DOMAIN][entry.entry_id]
+    manager: ReportManager = entry.runtime_data
     async_add_entities([ReportSensor(manager, entry), LastGeneratedSensor(manager, entry)])
 
 
@@ -60,6 +60,7 @@ class ReportSensor(ReportEntity, SensorEntity):
             "range": report.get("range"),
             "through": report.get("through"),
             "trigger": report.get("trigger"),
+            "data_source": report.get("data_source"),
             "generated_at": report.get("generated_at"),
             "summary": report.get("summary"),
             "detail": report.get("detail"),

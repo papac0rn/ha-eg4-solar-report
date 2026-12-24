@@ -75,12 +75,14 @@ async def _async_ensure_resource(hass: HomeAssistant, url: str) -> bool:
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+type Eg4SolarReportConfigEntry = ConfigEntry[ReportManager]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: Eg4SolarReportConfigEntry) -> bool:
     await _async_register_card(hass)
     manager = ReportManager(hass, entry)
     await manager.async_load()
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = manager
+    entry.runtime_data = manager
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     manager.async_start()
@@ -116,14 +118,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    manager: ReportManager = hass.data[DOMAIN][entry.entry_id]
+async def async_unload_entry(hass: HomeAssistant, entry: Eg4SolarReportConfigEntry) -> bool:
+    manager: ReportManager = entry.runtime_data
     manager.async_stop()
     await manager.client.async_close()
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-        if not hass.data[DOMAIN]:
+        other_loaded = [
+            e for e in hass.config_entries.async_loaded_entries(DOMAIN)
+            if e.entry_id != entry.entry_id
+        ]
+        if not other_loaded and hass.services.has_service(DOMAIN, SERVICE_GENERATE):
             hass.services.async_remove(DOMAIN, SERVICE_GENERATE)
     return unload_ok
 
@@ -141,7 +146,8 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 def _make_generate_handler(hass: HomeAssistant):
     async def _handle(call: ServiceCall) -> None:
-        managers: dict[str, ReportManager] = hass.data.get(DOMAIN, {})
+        entries = hass.config_entries.async_loaded_entries(DOMAIN)
+        managers: dict[str, ReportManager] = {e.entry_id: e.runtime_data for e in entries}
         entry_id = call.data.get("config_entry_id")
         if entry_id:
             if entry_id not in managers:
