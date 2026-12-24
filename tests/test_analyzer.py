@@ -747,3 +747,15 @@ def test_soc_read_ranges_cover_soc_cutoff_registers():
     covered = {r for start, count in gridprot.SOC_READ_RANGES for r in range(start, start + count)}
     assert registers.HOLD_DISCHG_CUT_OFF_SOC_EOD in covered
     assert registers.HOLD_SOC_LOW_LIMIT_EPS_DISCHG in covered
+
+
+def test_log_gap_does_not_shift_readings():
+    """The charts break their lines at a logger gap; that must not touch the readings the figures are worked out from."""
+    rows = [r for r in _day_rows_without() if not 2 <= r["_t"].hour < 3]
+    rows[-1]["SOC(%)"] = 1  # the day's low is the very last sample
+    r = analyzer.build_report_from_rows(rows, SETTINGS, DAY, DAY)
+    soc = next(s for s in r["stats"] if s["label"] == "Battery SOC")
+    last = max(row["_t"] for row in rows)
+    assert _check(r, "data_gaps")["status"] != "ok"
+    assert f"{last:%H:%M}" in soc["sub"]
+    assert None in r["_chart_series"]["soc"]

@@ -1966,7 +1966,8 @@ def _series(c: Ctx) -> dict[str, Any]:
         },
         "notes": c.chart_notes,
     }
-    # Logger gaps break the lines
+    # Logger gaps break the lines (on copies: these lists are shared with the figures worked out later)
+    series.update({k: list(v) for k, v in series.items() if isinstance(v, list)})
     for i, d in reversed(list(enumerate(log.diffs))):
         if d > 3 * log.interval:
             for key in ("pv", "ac", "v", "soc", "cell_max", "cell_min", "rad1", "rad2", "rad3", "tbat"):
