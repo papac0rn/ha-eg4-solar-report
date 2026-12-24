@@ -87,6 +87,7 @@ Good to know:
 
 - It goes back only as far as Home Assistant keeps history (10 days unless you changed it).
 - Energy per array is worked out from each array's power, then matched to the inverter's own daily total.
+- It can catch short warnings the EG4 log misses, but counts each one as a full 5-minute sample.
 - Battery cell spread is the widest one inside a single pack, so it can read lower than the EG4 log.
 - The energy counter cross-check shows "No data", because those counters aren't in the sensors.
 - The grid trip voltage is the last one read from your inverter, or 264 V if it was never read. You can set it yourself.

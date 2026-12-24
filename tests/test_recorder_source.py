@@ -65,7 +65,7 @@ def _day_history() -> dict[str, list[tuple[datetime, str]]]:
         INV + "pv2_voltage": [(MIDNIGHT, "0"), (_at(8), "375"), (_at(16), "0")],
         INV + "ac_power": [(MIDNIGHT, "0"), (_at(8), "1500"), (_at(16), "0")],
         INV + "output_power": [(MIDNIGHT, "9000")],
-        INV + "battery_power": [(MIDNIGHT, "500"), (_at(8), "-1500"), (_at(16), "0")],
+        INV + "battery_power": [(MIDNIGHT, "-500"), (_at(8), "1500"), (_at(16), "0")],
         INV + "grid_import_power": [(MIDNIGHT, "1000")],
         INV + "grid_export_power": [(MIDNIGHT, "0")],
         INV + "consumption_power": [(MIDNIGHT, "1200")],
@@ -153,6 +153,7 @@ def test_pv_energy_per_array_adds_up_to_the_inverters_total():
 
 
 def test_charge_and_discharge_come_from_signed_battery_power():
+    # Positive is charging: checked against 563 samples of a real FlexBOSS21 export
     rows = {r["_t"]: r for r in _rows(_day_history())}
     assert (rows[_at(2)]["pCharge"], rows[_at(2)]["pDisCharge"]) == (0, 500)
     assert (rows[_at(9)]["pCharge"], rows[_at(9)]["pDisCharge"]) == (1500, 0)

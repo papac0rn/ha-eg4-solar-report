@@ -82,11 +82,11 @@ COLUMN_SENSORS: dict[str, tuple[str, ...]] = {
     "warningCode": ("warning_code",),
 }
 # Sensors that feed a column indirectly
-BATTERY_POWER = "_battery_power"  # signed: negative while charging
+BATTERY_POWER = "_battery_power"  # signed: positive while charging
 CELL_SPREAD = "_cell_spread"
 PV_TODAY = "_pv_today"
 HELPER_SENSORS: dict[str, tuple[str, ...]] = {
-    BATTERY_POWER: ("battery_power", "battery_bank_power"),
+    BATTERY_POWER: ("battery_power",),
     CELL_SPREAD: ("battery_bank_max_cell_voltage_delta", "battery_bank_cell_voltage_delta_max"),
     PV_TODAY: ("yield",),
 }
@@ -280,8 +280,8 @@ def build_rows(
     days = [d for d in days if datetime.combine(d, time()) < until]
 
     if battery := s.pop(BATTERY_POWER, None):
-        s["pCharge"] = battery.mapped(lambda v: max(-v, 0.0))
-        s["pDisCharge"] = battery.mapped(lambda v: max(v, 0.0))
+        s["pCharge"] = battery.mapped(lambda v: max(v, 0.0))
+        s["pDisCharge"] = battery.mapped(lambda v: max(-v, 0.0))
     for col in DAY_COUNTERS & s.keys():
         s[col] = _without_carryover(s[col], days)
     spread, pv_today = s.pop(CELL_SPREAD, None), s.pop(PV_TODAY, None)
