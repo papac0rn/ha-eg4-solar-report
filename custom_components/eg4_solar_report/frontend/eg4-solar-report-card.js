@@ -174,7 +174,7 @@ class Eg4SolarReportCard extends HTMLElement {
           `<option ${o === periodState.state ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>` : ""}
         ${dateState ? `<input id="end" type="date" value="${esc(dateState.state)}">` : ""}
         ${generate ? `<button id="gen">Generate report</button>` : ""}
-        ${a.running ? `<span class="busy">● downloading from EG4…</span>` : ""}
+        ${a.running ? `<span class="busy">● building the report…</span>` : ""}
       </div>`;
 
     const header = `
@@ -196,11 +196,12 @@ class Eg4SolarReportCard extends HTMLElement {
     const tag = { healthy: "● Healthy", watch: "▲ Watch", act: "■ Act", error: "■ Report failed" }[verdict] || verdict;
     const chips = (a.chips || []).map((c) =>
       `<span class="chip c-${esc(c.status)}"><i>${c.status === "ok" ? "●" : c.status === "act" ? "■" : c.status === "watch" ? "▲" : "◆"}</i>${esc(c.label)}</span>`).join("");
+    const todo = (a.actions || []).length ? `<ol class="todo">${a.actions.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : "";
     const verdictHtml = `
       <section class="verdict ${esc(verdict)}">
         <div class="tag">${esc(tag)}</div>
         <h1>${esc(verdict === "error" ? a.error : a.summary)}</h1>
-        ${a.detail ? `<p>${esc(a.detail)}</p>` : ""}
+        ${verdict !== "error" ? todo : ""}
         <div class="chips">${chips}</div>
       </section>`;
 
@@ -237,7 +238,7 @@ class Eg4SolarReportCard extends HTMLElement {
     const findings = `<section><h2>Findings</h2><div class="ledger">${(a.findings || []).map((f) => `
       <div class="row"><span class="pill p-${esc(f.severity)}">${esc(f.group === "Note" ? "Note" : SEV[f.severity] || f.severity)}</span>
         <div class="t">${esc(f.title)}</div>
-        <div class="d">${esc(f.detail)}${f.action && f.action !== "None." ? `<div class="do">→ ${esc(f.action)}</div>` : ""}</div></div>`).join("")
+        <div class="d">${esc(f.detail)}${f.action && f.action !== "None." && !(a.actions || []).includes(f.action) ? `<div class="do">→ ${esc(f.action)}</div>` : ""}</div></div>`).join("")
       || `<div class="row"><span class="pill p-ok">OK</span><div class="t">Nothing to report</div><div class="d">All 22 checks passed.</div></div>`}
       </div></section>`;
 
@@ -247,8 +248,6 @@ class Eg4SolarReportCard extends HTMLElement {
       .map((src) => `<img loading="lazy" alt="" src="${esc(src)}">`).join("");
     const charts = imgs ? `<section><h2>Charts</h2><div class="charts">${imgs}</div></section>` : "";
 
-    const todo = (a.actions || []).length ? `<section><h2>What to do</h2><ol class="todo">${a.actions.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></section>` : "";
-
     const checks = `<details><summary>All ${(a.checks || []).length} checks</summary><div class="tbl" style="border:0"><table>
       ${(a.checks || []).map((c) => `<tr><td class="l"><span class="dot d-${esc(c.status)}"></span>${esc(c.group)}</td>
         <td class="l">${esc(c.check)}</td><td class="l">${esc(c.result)}</td></tr>`).join("")}</table></div></details>`;
@@ -257,7 +256,7 @@ class Eg4SolarReportCard extends HTMLElement {
     const footer = `<footer>Generated ${esc(gen)}${a.trigger ? ` · ${esc(a.trigger)}` : ""}. From ${a.data_source === "recorder" ? "your Home Assistant history" : "your inverter's Monitor Center log"}; energy figures are the inverter's day counters.</footer>`;
 
     root.innerHTML = `<style>${CSS}</style><div class="page"><div class="wrap">
-      ${header}${verdictHtml}${stats}<div class="two">${alarms}${temps}</div>${findings}${charts}${daily}${todo}${checks}${footer}
+      ${header}${verdictHtml}${stats}<div class="two">${alarms}${temps}</div>${findings}${charts}${daily}${checks}${footer}
       </div></div>`;
     this._wire();
   }

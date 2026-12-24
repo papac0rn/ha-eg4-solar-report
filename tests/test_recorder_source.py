@@ -203,7 +203,7 @@ def test_full_report_has_real_totals():
     assert (day["pv"], day["import"], day["charge"], day["discharge"]) == (24, 23, 12, 4)
     assert day["load"] == pytest.approx(35, abs=0.2)  # 12 kWh from the inverter + 23 kWh bought
     status = {c["id"]: c["status"] for c in report["checks"]}
-    assert [k for k, v in status.items() if v == "no_data"] == ["data_counter_crosscheck"]
+    assert [k for k, v in status.items() if v == "no_data"] == ["arrays_balance", "data_counter_crosscheck"]
 
 
 def test_missing_key_sensors_stop_the_report_and_are_named():
@@ -300,7 +300,7 @@ def test_partial_grid_protection_read_is_flagged():
     assert client.last_read_complete is False
     asyncio.run(client.async_read_grid_protection(SERIAL, ranges=((0, 127),)))
     assert client.last_read_complete is True
-    assert "if self.client.last_read_complete:" in (PKG_DIR / "coordinator.py").read_text(encoding="utf-8")
+    assert "now if raw and self.client.last_read_complete" in (PKG_DIR / "coordinator.py").read_text(encoding="utf-8")
 
 
 def test_diagnostics_redacts_every_private_field():

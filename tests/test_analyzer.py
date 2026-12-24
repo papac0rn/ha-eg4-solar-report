@@ -224,7 +224,8 @@ def test_panels(day_report):
     assert day_report["stats"][1]["label"] == "MPPT1 · South"
     # The headline chips come from the alarm panel
     chips = {c["label"]: c["status"] for c in day_report["chips"]}
-    assert chips["Fault codes 0"] == "ok" and chips["Grid outages 0"] == "ok"
+    assert chips["No faults, warnings or outages"] == "ok"
+    assert not any(label.endswith(" 0") for label in chips)
 
 
 def _day_ctx(settings: dict | None = None, edit=None) -> object:
@@ -498,6 +499,86 @@ def test_firmware_in_report_and_change_chip():
     assert not chips(date="Sep 26")
 
 
+def _codes(history=None, bits=None, end=DAY):
+    ctx = _ctx_with_codes(bits or {100: 1 << 20})
+    ctx.settings = {**ctx.settings, "code_history": history or {}}
+    ctx.end = end
+    return ctx, analyzer.code_occurrences(ctx, "warning")[0]
+
+
+def test_a_short_warning_that_keeps_coming_back_is_a_pattern():
+    _ctx, once = _codes()
+    assert once["verdict"] in ("ok", "info") and once["days_30"] == 1 and not once["repeating"]
+    history = {"W020": ["2026-07-01", "2026-09-10", "2026-09-12", "2026-09-26", "2026-10-30", "bad"], "W004": ["2026-09-11"]}
+    ctx, again = _codes(history)
+    # Today, Sep 10 and Sep 12; July is too old and October is after this report
+    assert again["days_30"] == 3 and again["repeating"] and again["verdict"] == "watch"
+    assert "3 days in the last 30 (Sep 10, Sep 12, Sep 26)" in again["why"]
+    chk = analyzer.rule_inverter_warnings(ctx)
+    assert chk.severity == "watch" and chk.title == "W020 Insulation resistance low: 3 days in the last 30"
+
+
+def test_codes_explained_by_the_grid_do_not_build_a_pattern():
+    ctx = _ctx_with_codes({200: 1 << 17})
+    ctx.hv_act = 255
+    ctx.settings = {**ctx.settings, "code_history": {"W017": ["2026-09-10", "2026-09-12", "2026-09-14"]}}
+    occ = analyzer.code_occurrences(ctx, "warning")[0]
+    assert occ["days"] == [] and not occ["repeating"] and occ["verdict"] == "ok"
+
+
+def test_one_long_warning_is_not_called_recurring():
+    ctx, occ = _codes(bits={i: 1 for i in range(100, 105)})
+    assert occ["classification"] == "single" and occ["why"].startswith("W000 once, for ")
+    assert analyzer.rule_inverter_warnings(ctx).result.startswith("W000 once, ")
+
+
+def test_code_history_keeps_each_day_once_and_forgets_old_ones():
+    rows = [{"code": "W020", "days": ["2026-09-26"]}, {"code": "W017", "days": []}, {"code": "BMSEvent1 0x01"}]
+    before = {"W020": ["2025-01-01", "2026-09-26"], "W000": ["2025-01-01"]}
+    assert analyzer.merge_code_history(before, rows, DAY) == {"W020": ["2026-09-26"]}
+    assert before["W020"][0] == "2025-01-01"
+
+
+def test_a_floor_raised_during_the_period_is_not_applied_to_earlier_days():
+    r = _day_report({"soc_floor": 60})  # the bank went down to 46 % that morning, so the floor was lower then
+    assert "floor now 60 %, lower earlier in the period" in _stat(r, "Battery SOC")["sub"]
+    assert not any(f["id"] == "note_low_soc" and "08:" in f["detail"] for f in r["findings"])
+
+
+def _big_load(**settings):
+    def edit(rows):
+        for r in rows:
+            r["pLoad"] = "1000"
+        for r in rows[10:40]:
+            r.update({"pLoad": "10000", "pToUser": "22000", "pDisCharge": "0", "SOC(%)": "50%"})
+
+    return analyzer.rule_battery_grid_carrying_load(_day_ctx({"battery_kwh": 60, "import_rate": 0.1, **settings}, edit))
+
+
+def test_big_loads_only_claim_what_the_battery_could_give():
+    at_floor = _big_load(soc_floor=50)
+    assert at_floor.action == "None." and "little to add" in at_floor.detail
+    spare = _big_load(soc_floor=30)
+    assert "up to 12 kWh above its floor" in spare.action and "$1.20" in spare.action and "refilling" in spare.action
+    # 22 kW came from the grid, but only the 10 kW load counts; the rest was charging the battery
+    ctx = _day_ctx()
+    assert float(spare.result.split("), ")[1].split(" kWh")[0]) == pytest.approx(30 * ctx.log.interval / 60 * 10, rel=0.15)
+
+
+def test_backup_hours_leave_out_car_charging():
+    def edit(rows):
+        for r in rows[10:30]:
+            r["pLoad"] = "12000"
+
+    assert analyzer.backup_readiness(_day_ctx({"battery_kwh": 60}, edit))["night_kw"] < 2.5
+
+
+def test_a_battery_temperature_that_never_changes_is_left_out(day_report):
+    ctx = _day_ctx(edit=lambda rows: [r.update({"tBat": "5"}) for r in rows])
+    assert "Battery (BT)" not in [t["sensor"] for t in analyzer.temperatures(ctx)]
+    assert not any(analyzer._series(ctx)["tbat"])
+
+
 # Array balance and open string (SPEC-025): synthetic days, no real data
 
 
@@ -557,7 +638,8 @@ def test_arrays_east_and_west_low_together_is_not_a_flag():
 
 def test_arrays_too_few_days_to_compare():
     chk = analyzer.rule_arrays_balance(_arrays_ctx(_sun_rows(3)))
-    assert chk.severity == "ok" and chk.result == "Not enough clear days to compare yet"
+    # Not judged, so it must not show as a pass
+    assert chk.severity == "no_data" and chk.result.startswith("Not checked: not enough clear days")
 
 
 def test_open_string_is_act_and_healthy_strings_are_ok():
