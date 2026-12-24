@@ -24,6 +24,8 @@ KEYS = (
 )
 # Register ranges that hold them (the same three ranges the Monitor Center's parameter page reads)
 READ_RANGES = ((0, 127), (127, 127), (240, 127))
+# SOC cut-off registers (HOLD_DISCHG_CUT_OFF_SOC_EOD=105, HOLD_SOC_LOW_LIMIT_EPS_DISCHG=125) live in range 0..126
+SOC_READ_RANGES = ((0, 127),)
 
 # Times are in 10 ms units: a live FlexBOSS21 read gives 1300 / 16 for the IEEE 1547 Cat III 13 s / 0.16 s stages
 TIME_UNIT_S = 0.01

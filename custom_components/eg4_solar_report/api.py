@@ -107,16 +107,19 @@ class Eg4MonitorClient:
             raise Eg4Error("The Monitor Center did not return an .xls export")
         return content
 
-    async def async_read_grid_protection(self, serial: str) -> dict[str, Any]:
+    async def async_read_grid_protection(
+        self, serial: str, ranges: tuple[tuple[int, int], ...] | None = None
+    ) -> dict[str, Any]:
         """Read the inverter's grid-protection parameters (read-only; this client never writes).
 
         Returns only the names in gridprot.KEYS that the inverter reports; families differ, so any can be missing.
+        Pass `ranges=gridprot.SOC_READ_RANGES` to refresh only the SOC cut-off block.
         A failed read returns {} and the report falls back to assumed limits.
         """
         from .gridprot import KEYS, READ_RANGES
 
         found: dict[str, Any] = {}
-        for start, count in READ_RANGES:
+        for start, count in (ranges or READ_RANGES):
             try:
                 resp = await self._client.api.control.read_parameters(serial, start, count)
             except LuxpowerAuthError as err:

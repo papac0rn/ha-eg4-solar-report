@@ -44,8 +44,9 @@ def _cards(registry: er.EntityRegistry, entry_id: str) -> list[dict[str, Any]]:
         + PILL +
         "{% for c in " + a + "'chips') or [] %}{{ p.get(c.status, '⚪') }} {{ c.label }}{% if not loop.last %} · {% endif %}{% endfor %}\n\n"
         "{{ " + a + "'detail') or '' }}\n\n"
-        "{% set n = " + a + "'counts') %}{% if n %}`{{ n.ok + n.info + n.watch + n.act }} checks · "
-        "{{ n.act }} act · {{ n.watch }} watch · {{ n.info }} info · {{ n.ok }} ok`{% endif %}"
+        "{% set n = " + a + "'counts') %}{% if n %}`{{ n.ok + n.info + n.watch + n.act + n.get('no_data', 0) }} checks · "
+        "{{ n.act }} act · {{ n.watch }} watch · {{ n.info }} info · {{ n.ok }} ok"
+        "{% if n.get('no_data', 0) %} · {{ n.no_data }} no data{% endif %}`{% endif %}"
         " {% set r = " + a + "'range') %}{% if r %}`{{ r.start }} → {{ r.end }}`{% endif %}"
     )
     controls = {
