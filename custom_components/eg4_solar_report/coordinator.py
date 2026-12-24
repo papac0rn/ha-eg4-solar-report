@@ -17,7 +17,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import analyzer, charts, gridprot, ha_eg4
+from . import analyzer, charts, gridprot, ha_eg4, recorder_source
 from .api import Eg4AuthError, Eg4Error, Eg4MonitorClient
 from .const import (
     DOMAIN,
@@ -48,6 +48,9 @@ from .const import (
     DEFAULT_WEEKLY_TIME,
     EVENT_REPORT_GENERATED,
     OPT_KNOWN_ISSUES,
+    DATA_SOURCE_EXPORT,
+    DATA_SOURCE_RECORDER,
+    OPT_DATA_SOURCE,
     OPT_FLOOR_ENTITY,
     OPT_NOTIFY_SERVICE,
     OPT_NOTIFY_SEVERITIES,
@@ -116,7 +119,6 @@ class ReportManager:
         if cb in self._listeners:
             self._listeners.remove(cb)
 
-    @callback
     def _notify_listeners(self) -> None:
         for cb in list(self._listeners):
             cb()
@@ -335,21 +337,30 @@ class ReportManager:
             had_error = self.error is not None
             try:
                 primary = self.entry.data[CONF_INVERTERS][0]
-                # analyzer.build_report currently analyzes the primary inverter only; skip extra cloud downloads
-                exports: dict[str, list[bytes]] = {
-                    primary: [await self.client.async_download_export(primary, start, end)]
-                }
+                data_source = self.entry.options.get(OPT_DATA_SOURCE, DATA_SOURCE_EXPORT)
                 fw = ha_eg4.firmware(self.hass, primary)
                 fw_changed = bool(fw and self.firmware and fw != self.firmware)
                 if fw_changed:
                     self.firmware_changed = {"from": self.firmware, "to": fw, "date": dt_util.now().strftime("%b %d")}
                 if fw:
                     self.firmware = fw
-                await self._async_refresh_grid_protection(primary, force=fw_changed)
-                settings = self._settings()
-                report = await self.hass.async_add_executor_job(
-                    analyzer.build_report, exports, settings, start, end
-                )
+                if data_source == DATA_SOURCE_RECORDER:
+                    # Zero-cloud mode: build rows locally from public EG4 Web Monitor sensor history
+                    rows = await recorder_source.async_fetch_rows(self.hass, primary, start, end)
+                    settings = self._settings()
+                    report = await self.hass.async_add_executor_job(
+                        analyzer.build_report_from_rows, rows, settings, start, end
+                    )
+                else:
+                    # analyzer.build_report currently analyzes the primary inverter only; skip extra cloud downloads
+                    exports: dict[str, list[bytes]] = {
+                        primary: [await self.client.async_download_export(primary, start, end)]
+                    }
+                    await self._async_refresh_grid_protection(primary, force=fw_changed)
+                    settings = self._settings()
+                    report = await self.hass.async_add_executor_job(
+                        analyzer.build_report, exports, settings, start, end
+                    )
                 rendered = await self.hass.async_add_executor_job(
                     charts.render_all, report.pop("_chart_series", report.get("series")),
                     {**settings, **report.get("thresholds", {})},
@@ -371,6 +382,7 @@ class ReportManager:
 
             report["period"] = period
             report["trigger"] = trigger
+            report["data_source"] = data_source
             self.report = report
             self.charts = rendered
             self.charts_updated = dt_util.utcnow()

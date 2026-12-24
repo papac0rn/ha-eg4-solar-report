@@ -68,6 +68,9 @@ from .const import (
     DEFAULT_WEEKLY_TIME,
     DOMAIN,
     EMPTY_PROFILE,
+    DATA_SOURCE_EXPORT,
+    DATA_SOURCES,
+    OPT_DATA_SOURCE,
     OPT_KNOWN_ISSUES,
     OPT_FLOOR_ENTITY,
     OPT_REPORT_LOCATION,
@@ -445,6 +448,9 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
         opts = self.config_entry.options
         data = self.config_entry.data
         schema: dict[Any, Any] = {
+            vol.Required(OPT_DATA_SOURCE, default=opts.get(OPT_DATA_SOURCE, DATA_SOURCE_EXPORT)): SelectSelector(
+                SelectSelectorConfig(options=DATA_SOURCES, translation_key="data_source", mode=SelectSelectorMode.LIST)
+            ),
             vol.Required(OPT_WEEKLY_ENABLED, default=opts.get(OPT_WEEKLY_ENABLED, False)): BooleanSelector(),
             vol.Required(OPT_WEEKLY_DAY, default=opts.get(OPT_WEEKLY_DAY, DEFAULT_WEEKLY_DAY)): SelectSelector(
                 SelectSelectorConfig(options=WEEKDAYS, translation_key="weekday", mode=SelectSelectorMode.DROPDOWN)
