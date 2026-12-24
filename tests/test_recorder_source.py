@@ -338,3 +338,14 @@ def test_diagnostics_redacts_every_private_field():
     value = next(n.value for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == "TO_REDACT")
     assert {e.id for e in value.elts} >= {"CONF_USERNAME", "CONF_PASSWORD", "CONF_PLANT_ID", "CONF_PLANT_NAME",
                                           "CONF_INVERTERS", "CONF_UTILITY_NAME", "CONF_BASE_URL"}
+
+
+def test_grid_charging_comes_from_the_rectifier_power():
+    history = _day_history()
+    history[INV + "rectifier_power"] = [(MIDNIGHT, "0"), (_at(1), "4000"), (_at(3), "0")]
+    history[INV + "grid_import_power"] = [(MIDNIGHT, "1000"), (_at(1), "5000"), (_at(3), "1000")]
+    history[INV + "grid_import"] = [(MIDNIGHT, "0.0"), (_at(3), "11.0"), (_at(23.9), "31.9")]
+    rows = _rows(history)
+    assert rows[-1]["eRecDay"] == pytest.approx(8, abs=0.1)
+    day = analyzer.build_report_from_rows(rows, SETTINGS, DAY, DAY)["daily"][0]
+    assert day["load"] == pytest.approx(12 + 31.9 - 8, abs=0.3)

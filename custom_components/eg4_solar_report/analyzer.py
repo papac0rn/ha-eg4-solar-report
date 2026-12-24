@@ -462,6 +462,18 @@ def _rolling_mean(t: list[datetime], v: list[float | None], minutes: float) -> t
     return best, best_t
 
 
+def _day_total(values: Sequence[float | None], times: Sequence[datetime]) -> float:
+    """A day counter's total. Some nights it resets late, and the first samples still hold yesterday's count."""
+    seen = [(v, ts) for v, ts in zip(values, times) if v is not None]
+    start = 0
+    for i in range(1, len(seen)):
+        if seen[i][1].hour >= 1:
+            break
+        if seen[i][0] < seen[i - 1][0]:
+            start = i
+    return max((v for v, _ts in seen[start:]), default=0.0)
+
+
 def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ctx:
     ctx = Ctx(log=log, settings=settings, start=start, end=end)
     t = log.t
@@ -506,7 +518,7 @@ def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ct
         idx = ctx.day_idx[d]
 
         def day_max(col: str) -> float:
-            return max(_vals(log.f(col)[i] for i in idx) or [0.0])
+            return _day_total([log.f(col)[i] for i in idx], [t[i] for i in idx])
 
         arrays = [day_max(f"ePv{k + 1}Day") for k in range(count)]
         export, imp, inv = day_max("eToGridDay"), day_max("eToUserDay"), day_max("eInvDay")
@@ -514,6 +526,8 @@ def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ct
             inv = sum(arrays) + day_max("eDisChgDay") - day_max("eChgDay")
         else:
             inv += _backup_energy(log, idx, running_off)
+            # Grid power that went into the battery is not house load
+            inv -= min(day_max("eRecDay"), imp)
         socs = _vals(soc[i] for i in idx)
         volts = _vals(vacr[i] for i in idx)
         over = sum(1 for i in idx if (vacr[i] or 0) > ANSI_SERVICE_LIMIT_V)
@@ -1582,8 +1596,11 @@ def rule_data_counter_crosscheck(c: Ctx) -> Check:
     day_sum = sum(d["pv"] for d in c.daily)
     first = 0.0
     for k in range(1, len(c.array_names) + 1):
-        v = log.f(f"ePv{k}Day")[0]
-        first += v or 0
+        col = log.f(f"ePv{k}Day")
+        day_one = c.day_idx[c.days[0]]
+        # Yesterday's count, still showing before a late reset, is not part of the first day
+        if (col[0] or 0) <= _day_total([col[i] for i in day_one], [log.t[i] for i in day_one]):
+            first += col[0] or 0
     life, logged = 0.0, False
     for k in range(1, len(c.array_names) + 1):
         vals = _vals(log.f(f"ePv{k}All"))

@@ -18,7 +18,7 @@ from .analyzer import SEVERITY_ORDER, AnalyzerError, Check, Ctx, Log
 # Three solar columns are available, so a fourth inverter and up share the last one
 SOLAR_GROUPS = 3
 SUM_POWER = ("pinv", "prec", "peps", "pToGrid", "pToUser", "pCharge", "pDisCharge")
-SUM_TODAY = ("eInvDay", "eChgDay", "eDisChgDay", "eToGridDay", "eToUserDay", "eEpsDay")
+SUM_TODAY = ("eInvDay", "eRecDay", "eChgDay", "eDisChgDay", "eToGridDay", "eToUserDay", "eEpsDay")
 HIGHEST = ("tinner", "tradiator1", "tradiator2", "tradiator3", "MaxCellTemp", "MaxCellVoltage")
 LOWEST = ("MinCellTemp", "MinCellVoltage", "SOH")
 AVERAGE = ("SOC(%)", "vBat(V)")

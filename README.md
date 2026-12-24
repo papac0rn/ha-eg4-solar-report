@@ -10,7 +10,7 @@ It reads your EG4 inverter's own log, either from the **EG4 Monitor Center** (th
 website) or from the history already in your Home Assistant. It runs **22 checks** on it, and tells you **Healthy**, **Watch** or **Act**, with what it found and what to do
 about it. It works on today or on the last 7 days, runs on a schedule if you want, and can run itself after a power outage.
 
-> **This is a test version (0.3.0-beta.1)** that adds parallel inverters, the 12000XP and FlexBOSS 18, and setup without an
+> **This is a test version (0.3.0-beta.2)** that adds parallel inverters, the 12000XP and FlexBOSS 18, and setup without an
 > EG4 login. It was built from real FlexBOSS 21 logs. Parallel systems, the FlexBOSS 18 and the 12000XP have only been tried
 > with made-up data, so compare the numbers with EG4's app. Please [open an issue](https://github.com/papac0rn/ha-eg4-solar-report/issues) if something looks wrong.
 

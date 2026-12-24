@@ -6,7 +6,7 @@ prototype's published review of that same day.
 from __future__ import annotations
 
 import importlib
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -759,3 +759,33 @@ def test_log_gap_does_not_shift_readings():
     assert _check(r, "data_gaps")["status"] != "ok"
     assert f"{last:%H:%M}" in soc["sub"]
     assert None in r["_chart_series"]["soc"]
+
+
+def _with_grid_charging(kwh: float, bought: float):
+    """The real day, with the battery also charged from the grid."""
+    def edit(rows):
+        for i, row in enumerate(rows):
+            done = i / (len(rows) - 1)
+            row["eRecDay"] = kwh * done
+            row["eToUserDay"] = (analyzer._num(row.get("eToUserDay")) or 0) + bought * done
+    return edit
+
+
+def test_grid_power_into_the_battery_is_not_house_load():
+    plain, charged = _day_ctx().daily[0], _day_ctx(edit=_with_grid_charging(40, 40)).daily[0]
+    assert charged["import"] == pytest.approx(plain["import"] + 40, abs=0.1)
+    assert charged["load"] == pytest.approx(plain["load"], abs=0.1)
+    assert 0 <= charged["self_pct"] <= 100
+    # Charged by a generator: only what the grid delivered can come off
+    assert _day_ctx(edit=_with_grid_charging(500, 0)).daily[0]["load"] >= 0
+
+
+def test_a_day_counter_that_resets_late_does_not_bring_yesterday_along():
+    def edit(rows):
+        rows[0].update({"eInvDay": 90, "eToUserDay": 70, "ePv1Day": 80})
+    plain, late = _day_ctx(), _day_ctx(edit=edit)
+    assert late.daily == plain.daily
+    assert analyzer.rule_data_counter_crosscheck(late).result == analyzer.rule_data_counter_crosscheck(plain).result
+    # Later in the day a dip is a bad reading, not a reset
+    times = [datetime(2026, 9, 26, h) for h in (0, 5, 12, 13, 14)]
+    assert analyzer._day_total([0, 4, 9, 0, 8], times) == 9
