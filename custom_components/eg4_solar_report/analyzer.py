@@ -26,7 +26,7 @@ from . import codes
 from .const import ANSI_SERVICE_LIMIT_V, ASSUMED_TRIP_V, HV_WATCH_MARGIN_V, TEMP_THRESHOLDS
 from .gridprot import stage_text
 
-SEVERITY_ORDER = {"ok": 0, "info": 1, "watch": 2, "act": 3}
+SEVERITY_ORDER = {"no_data": -1, "ok": 0, "info": 1, "watch": 2, "act": 3}
 
 # id, group, check name: the "All checks" table, in report order
 RULE_CATALOG: list[tuple[str, str, str]] = [
@@ -479,6 +479,8 @@ def _infer_soc_floor(log: Log) -> float | None:
 
 
 def rule_grid_outages(c: Ctx) -> Check:
+    if not _vals(c.log.f("vacr")):
+        return Check("grid_outages", "no_data", "No data (grid voltage not logged)")
     events = _runs([not ok for ok in c.grid_ok])
     n = len(c.log)
     if not events:
@@ -505,6 +507,8 @@ def _bit_samples(c: Ctx, bits: Sequence[int], need_all: bool) -> list[int]:
 
 
 def rule_grid_transient(c: Ctx) -> Check:
+    if not c.log.has("warningCode"):
+        return Check("grid_transient", "no_data", "No data (warning codes not logged)")
     hits = _bit_samples(c, TRANSIENT_BITS, need_all=False)
     if not hits:
         return Check("grid_transient", "ok", "No W016, W017 or W018 warnings")
@@ -522,7 +526,7 @@ def rule_grid_high_voltage(c: Ctx) -> Check:
     log, vacr = c.log, c.log.f("vacr")
     peak, peak_t, peak_i = _max_at(log.t, vacr)
     if peak is None:
-        return Check("grid_high_voltage", "ok", "No grid voltage logged")
+        return Check("grid_high_voltage", "no_data", "No data (grid voltage not logged)")
     days_over = [d for d in c.daily if d["h_over"] > 0]
     hours = sum(d["h_over"] for d in c.daily)
     exp = c.export_kw
@@ -646,7 +650,7 @@ def rule_grid_high_voltage(c: Ctx) -> Check:
 def rule_grid_low_voltage(c: Ctx) -> Check:
     vals = [v for v, ok in zip(c.log.f("vacr"), c.grid_ok) if ok and v is not None]
     if not vals:
-        return Check("grid_low_voltage", "ok", "No grid voltage logged")
+        return Check("grid_low_voltage", "no_data", "No data (grid voltage not logged)")
     low, low_t, _i = _min_at(c.log.t, [v if ok else None for v, ok in zip(c.log.f("vacr"), c.grid_ok)])
     if low >= 0.92 * c.nominal_v:
         return Check("grid_low_voltage", "ok", f"Low of {low:.1f} V")
@@ -663,7 +667,7 @@ def rule_grid_low_voltage(c: Ctx) -> Check:
 def rule_grid_frequency(c: Ctx) -> Check:
     vals = [f for f, ok in zip(c.log.f("fac"), c.grid_ok) if ok and f is not None]
     if not vals:
-        return Check("grid_frequency", "ok", "No frequency logged")
+        return Check("grid_frequency", "no_data", "No data (grid frequency not logged)")
     lo, hi = min(vals), max(vals)
     dev = max(c.nominal_f - lo, hi - c.nominal_f)
     result = f"{lo:.2f}-{hi:.2f} Hz"
@@ -678,6 +682,8 @@ def rule_grid_frequency(c: Ctx) -> Check:
 
 
 def rule_battery_pack_dropout(c: Ctx) -> Check:
+    if not c.log.has("warningCode"):
+        return Check("battery_pack_dropout", "no_data", "No data (warning codes not logged)")
     hits = _bit_samples(c, PACK_DROPOUT_BITS, need_all=True)
     if not hits:
         return Check("battery_pack_dropout", "ok", "No W004 + W027 warnings")
@@ -719,7 +725,7 @@ def rule_battery_packs_online(c: Ctx) -> Check:
     limit = c.log.f("maxDischgCurr")
     vals = _vals(limit)
     if not vals:
-        return Check("battery_packs_online", "ok", "No discharge limit logged")
+        return Check("battery_packs_online", "no_data", "No data (discharge limit not logged)")
     expected = packs * per if packs and per else max(vals)
     low = [i for i, v in enumerate(limit) if v is not None and v < expected * 0.97]
     if not low:
@@ -802,7 +808,7 @@ def rule_battery_cell_balance(c: Ctx) -> Check:
     spread = [(hi - lo) * 1000 for i, (hi, lo) in enumerate(zip(cmax, cmin))
               if hi is not None and lo is not None and i not in blips]
     if not spread:
-        return Check("battery_cell_balance", "ok", "No cell voltages logged")
+        return Check("battery_cell_balance", "no_data", "No data (cell voltages not logged)")
     typical, peak = statistics.median(spread), max(spread)
     facts = [("Typical spread", f"{typical:.0f} mV"), ("Peak spread", f"{peak:.0f} mV")]
     for i in blips[:4]:
@@ -842,10 +848,20 @@ def rule_battery_cell_voltage(c: Ctx) -> Check:
     limit = float(c.settings.get("cell_v_max") or 3.65)
     hi = _vals(c.log.f("MaxCellVoltage"))
     lo = _vals(c.log.f("MinCellVoltage"))
+    if not hi and not lo:
+        return Check("battery_cell_voltage", "no_data", "No data (cell voltages not logged)")
     if not hi:
-        return Check("battery_cell_voltage", "ok", "No cell voltages logged")
+        bottom = min(lo)
+        result = f"Lowest cell {bottom:.3f} V (high cell not logged)"
+        if bottom < 2.9:
+            return Check("battery_cell_voltage", "act" if bottom < 2.8 else "watch", result,
+                         title=f"A cell fell to {bottom:.3f} V",
+                         detail=f"The lowest cell fell to {bottom:.3f} V, near the bottom of its safe range.",
+                         action="Raise the discharge cut-off and check the pack that reports the low cell.")
+        return Check("battery_cell_voltage", "no_data", "No data (max cell voltage not logged)")
     top, bottom = max(hi), min(lo) if lo else None
-    result = f"Cells {bottom:.3f}-{top:.3f} V, {(limit - top) * 1000:.0f} mV under the {limit:g} V limit"
+    span_txt = f"Cells {bottom:.3f}-{top:.3f} V" if bottom is not None else f"Max cell {top:.3f} V"
+    result = f"{span_txt}, {(limit - top) * 1000:.0f} mV under the {limit:g} V limit"
     if top >= limit:
         return Check("battery_cell_voltage", "act", result, title=f"A cell reached {top:.3f} V",
                      detail=f"The highest cell reached {top:.3f} V, at or over the {limit:g} V limit.",
@@ -866,7 +882,7 @@ def rule_battery_cell_temperature(c: Ctx) -> Check:
     hi = _vals(c.log.f("MaxCellTemp"))
     lo = _vals(c.log.f("MinCellTemp"))
     if not hi:
-        return Check("battery_cell_temperature", "ok", "No cell temperatures logged")
+        return Check("battery_cell_temperature", "no_data", "No data (cell temperatures not logged)")
     top, bottom = max(hi), min(lo) if lo else min(hi)
     result = f"Cells {_t(c, bottom, unit=False)}-{_t(c, top)}"
     charging_cold = any((t or 99) < 0 and (p or 0) > 0 for t, p in zip(c.log.f("MinCellTemp"), c.log.f("pCharge")))
@@ -886,7 +902,7 @@ def rule_battery_cell_temperature(c: Ctx) -> Check:
 def rule_battery_soh(c: Ctx) -> Check:
     soh = _vals(c.log.f("SOH"))
     if not soh:
-        return Check("battery_soh", "ok", "No SOH logged")
+        return Check("battery_soh", "no_data", "No data (SOH not logged)")
     lo, hi = min(soh), max(soh)
     result = f"SOH {lo:g}%" if lo == hi else f"SOH {lo:g}-{hi:g}%"
     if lo >= 90 and hi - lo <= 2:
@@ -900,6 +916,8 @@ def rule_battery_soh(c: Ctx) -> Check:
 def rule_battery_grid_carrying_load(c: Ctx) -> Check:
     log = c.log
     load, dis, soc = log.kw("pLoad"), log.kw("pDisCharge"), log.f("SOC(%)")
+    if not _vals(load):
+        return Check("battery_grid_carrying_load", "no_data", "No data (load power not logged)")
     blocks = []
     for a, b in _runs([(v or 0) >= 9 for v in load]):
         minutes = (log.t[b] - log.t[a]).total_seconds() / 60 + log.interval
@@ -1000,8 +1018,11 @@ def code_occurrences(c: Ctx, kind: str) -> list[dict[str, Any]]:
 
 
 def _code_check(c: Ctx, check_id: str, kind: str) -> Check:
-    occ = code_occurrences(c, kind)
+    col = "warningCode" if kind == "warning" else "faultCode"
     word = "warning" if kind == "warning" else "fault"
+    if not c.log.has(col):
+        return Check(check_id, "no_data", f"No data ({word} codes not logged)")
+    occ = code_occurrences(c, kind)
     if not occ:
         return Check(check_id, "ok", f"Every {word} code 0x0")
     worst = max(occ, key=lambda o: SEVERITY_ORDER[o["verdict"]])
@@ -1040,9 +1061,11 @@ def radiator_gap(c: Ctx) -> float | None:
     night = [i for i, p in enumerate(c.pv_kw) if p is not None and p < 0.02]
     if 1 not in rads or len(rads) < 2 or len(night) < 10:
         return None
-    r1 = statistics.fmean(_vals(rads[1][i] for i in night))
-    others = [statistics.fmean(_vals(rads[k][i] for i in night)) for k in rads if k != 1]
-    return r1 - statistics.fmean(others)
+    r1_vals = _vals(rads[1][i] for i in night)
+    other_means = [statistics.fmean(v) for k in rads if k != 1 if (v := _vals(rads[k][i] for i in night))]
+    if not r1_vals or not other_means:
+        return None
+    return statistics.fmean(r1_vals) - statistics.fmean(other_means)
 
 
 HEATSINK_CODES = (("warning", 13), ("fault", 25))  # W013 radiator temperature, E025 heatsink temperature
@@ -1062,10 +1085,12 @@ def rule_inverter_heatsink(c: Ctx) -> Check:
     log = c.log
     rads = {k: log.f(f"tradiator{k}") for k in (1, 2, 3) if log.has(f"tradiator{k}")}
     if not rads:
-        return Check("inverter_heatsink", "ok", "No heatsink temperatures logged")
+        return Check("inverter_heatsink", "no_data", "No data (heatsink temperatures not logged)")
     peaks = {k: _max_at(log.t, v) for k, v in rads.items()}
     k_hot = max(peaks, key=lambda k: peaks[k][0] if peaks[k][0] is not None else -99)
     peak, peak_t, peak_i = peaks[k_hot]
+    if peak is None:
+        return Check("inverter_heatsink", "no_data", "No data (heatsink temperatures not logged)")
     facts = [(f"Heatsink {k}", f"peak {_t(c, p[0])} at {_hm(p[1])}") for k, p in peaks.items() if p[0] is not None]
     gap = radiator_gap(c)
     if gap is not None:
@@ -1100,9 +1125,12 @@ def rule_inverter_output_ceiling(c: Ctx) -> Check:
     ceiling = c.settings.get("output_ceiling_kw")
     if not ceiling:
         return Check("inverter_output_ceiling", "ok", "No output ceiling configured")
+    pinv_vals = _vals(c.log.kw("pinv"))
+    if not pinv_vals:
+        return Check("inverter_output_ceiling", "no_data", "No data (inverter output power not logged)")
     days = [d for d in c.daily if d["clip_min"] > 0]
     total = sum(d["clip_min"] for d in c.daily)
-    peak = max(_vals(c.log.kw("pinv")) or [0])
+    peak = max(pinv_vals)
     if not days:
         return Check("inverter_output_ceiling", "ok", f"Peak output {peak:.1f} kW, under the {ceiling:g} kW ceiling")
     rate = float(c.settings.get("export_credit") or 0)
@@ -1142,6 +1170,8 @@ def rule_inverter_mppt_current(c: Ctx) -> Check:
             worst, hit = top / lim, f"MPPT{k + 1} · {name}"
     if not limits:
         return Check("inverter_mppt_current", "ok", "No MPPT limits configured", facts=facts)
+    if not facts:
+        return Check("inverter_mppt_current", "no_data", "No data (PV voltage/power not logged)")
     if worst > 1.05:
         return Check("inverter_mppt_current", "watch", f"{hit} ran over its current limit", facts=facts,
                      title=f"{hit} over its current limit",
@@ -1158,8 +1188,10 @@ def rule_inverter_mppt_current(c: Ctx) -> Check:
 
 def rule_inverter_pv_voltage(c: Ctx) -> Check:
     vmax = c.settings.get("pv_max_v")
-    peaks = [max(_vals(c.log.f(f"vpv{k}")) or [0]) for k in range(1, len(c.array_names) + 1)]
-    top = max(peaks) if peaks else 0
+    all_vpv = [v for k in range(1, len(c.array_names) + 1) for v in _vals(c.log.f(f"vpv{k}"))]
+    if not all_vpv:
+        return Check("inverter_pv_voltage", "no_data", "No data (PV string voltage not logged)")
+    top = max(all_vpv)
     if not vmax:
         return Check("inverter_pv_voltage", "ok", f"Highest {top:.0f} V")
     result = f"Highest {top:.0f} V against the {vmax:g} V limit"
@@ -1245,6 +1277,8 @@ def rule_arrays_balance(c: Ctx) -> Check:
     labels = mppt_labels(c)
     if len(labels) < 2:
         return Check("arrays_balance", "ok", "Only one array, nothing to compare")
+    if not _vals(c.log.f("ppv1")):
+        return Check("arrays_balance", "no_data", "No data (PV power not logged)")
     spells, compared = _low_spells(c)
     if not compared:
         return Check("arrays_balance", "ok", "Not enough clear days to compare yet",
@@ -1289,7 +1323,11 @@ def rule_arrays_open_string(c: Ctx) -> Check:
         return Check("arrays_open_string", "ok", "Only one array, nothing to compare")
     t = c.log.t
     volts = [c.log.f(f"vpv{k}") for k in range(1, len(labels) + 1)]
+    if not any(_vals(v) for v in volts):
+        return Check("arrays_open_string", "no_data", "No data (PV string voltage not logged)")
     kw = [c.log.kw(f"ppv{k}") for k in range(1, len(labels) + 1)]
+    if not any(_vals(k) for k in kw):
+        return Check("arrays_open_string", "no_data", "No data (PV power not logged)")
     hits = []
 
     def close(k: int, run: list[int] | None) -> None:
@@ -1347,6 +1385,8 @@ def rule_data_gaps(c: Ctx) -> Check:
 
 def rule_data_counter_crosscheck(c: Ctx) -> Check:
     log = c.log
+    if not any(_vals(log.f(f"ePv{k}Day")) for k in range(1, len(c.array_names) + 1)):
+        return Check("data_counter_crosscheck", "no_data", "No data (daily PV counters not logged)")
     day_sum = sum(d["pv"] for d in c.daily)
     first = 0.0
     for k in range(1, len(c.array_names) + 1):
@@ -1358,7 +1398,7 @@ def rule_data_counter_crosscheck(c: Ctx) -> Check:
         if len(vals) >= 2:
             life += vals[-1] - vals[0]
     if life <= 0:
-        return Check("data_counter_crosscheck", "ok", "No lifetime counters to compare")
+        return Check("data_counter_crosscheck", "no_data", "No data (PV lifetime counters not logged)")
     day_energy = day_sum - first
     diff = abs(day_energy - life)
     pct = diff / life * 100
@@ -1772,7 +1812,7 @@ def _summary(c: Ctx, checks: Sequence[Check], verdict: str) -> tuple[str, str]:
     lead = {"healthy": "Good", "watch": "Mostly good", "act": "Needs attention this"}[verdict]
     first = (f"{lead} {span}. {pv:.0f} kWh harvested"
              + (f", {(1 - imp / load) * 100:.1f} % self-supplied" if load else "")
-             + (", zero faults." if faults.severity == "ok" else ", with inverter faults."))
+             + (", zero faults." if faults.severity == "ok" else ("" if faults.severity == "no_data" else ", with inverter faults.")))
     worst = sorted((x for x in checks if x.severity in ("act", "watch")),
                    key=lambda x: -SEVERITY_ORDER[x.severity])
     if worst:
@@ -1788,7 +1828,7 @@ def _chips(checks: Sequence[Check], alarm_rows: Sequence[dict[str, Any]]) -> lis
              for r in alarm_rows if r["alarm"] in short]
     covered = {"inverter_faults", "inverter_warnings", "grid_outages"}
     for x in sorted(checks, key=lambda x: -SEVERITY_ORDER[x.severity]):
-        if x.severity != "ok" and x.id not in covered:
+        if x.severity not in ("ok", "no_data") and x.id not in covered:
             chips.append({"label": x.title, "status": x.severity})
     return chips[:9]
 
@@ -1857,12 +1897,19 @@ def build_report(
     for content in exports[serial]:
         _header, file_rows = parse_export(content)
         rows.extend(r for r in file_rows if start <= r["_t"].date() <= end)
+    return build_report_from_rows(rows, settings, start, end)
+
+
+def build_report_from_rows(
+    rows: list[dict[str, Any]],
+    settings: dict[str, Any],
+    start: date,
+    end: date,
+) -> dict[str, Any]:
+    """Analyze pre-parsed time-ordered sample rows (from .xls exports or HA Recorder)."""
     log = Log(rows)
     if len(log) < 10:
         raise AnalyzerError("The exports for this range contain no data")
-    for col in ("vacr", "SOC(%)", "ppv1", "ePv1Day"):
-        if not log.has(col):
-            raise AnalyzerError(f"The export is missing the {col} column")
 
     c = _build_ctx(log, settings, start, end)
     checks = [rule(c) for rule in RULES]
@@ -1878,7 +1925,7 @@ def build_report(
     verdict = _verdict(checks)
     summary, detail = _summary(c, checks, verdict)
 
-    ordered = sorted((x for x in checks if x.severity != "ok"), key=lambda x: -SEVERITY_ORDER[x.severity])
+    ordered = sorted((x for x in checks if x.severity not in ("ok", "no_data")), key=lambda x: -SEVERITY_ORDER[x.severity])
     actions: list[str] = []
     for x in ordered:
         for a in x.actions or ([x.action] if x.action else []):
