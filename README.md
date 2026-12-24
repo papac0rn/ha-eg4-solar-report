@@ -6,12 +6,11 @@
 
 **Is my solar system healthy?** This integration answers that in plain English.
 
-It downloads your EG4 inverter's own log from the **EG4 Monitor Center** (the same data you can export from the
-website), runs **22 checks** on it, and tells you **Healthy**, **Watch** or **Act**, with what it found and what to do
+It reads your EG4 inverter's own log, either from the **EG4 Monitor Center** (the same data you can export from the
+website) or from the history already in your Home Assistant. It runs **22 checks** on it, and tells you **Healthy**, **Watch** or **Act**, with what it found and what to do
 about it. It works on today or on the last 7 days, runs on a schedule if you want, and can run itself after a power outage.
 
-> **Beta (0.1.14).** Built and tested against real FlexBOSS 21 logs. Other EG4 models should work but haven't been tried
-> yet. Please [open an issue](https://github.com/papac0rn/ha-eg4-solar-report/issues) if something looks wrong.
+> Built and tested against real FlexBOSS 21 logs. Other EG4 models should work but haven't been tried yet. Please [open an issue](https://github.com/papac0rn/ha-eg4-solar-report/issues) if something looks wrong.
 
 ![The Solar Report page: verdict, readouts, alarm and temperature panels, findings](images/report-top.png)
 
@@ -33,7 +32,10 @@ A real example, from a 4-day stretch where one battery pack had dropped offline:
 > - 🟡 **16 kW AC clipping.** The inverter sat at its output ceiling on sunny afternoons.
 
 Every report also has a stat grid (harvest per MPPT, house load, export, import, self-sufficiency, value, battery SOC against its floor, backup hours, battery cycles, round trip, grid volts, heatsink),
-an alarm panel, a temperature panel, a day-by-day table, seven charts, and a numbered "What to do" list.
+an alarm panel, a temperature panel, a day-by-day table, seven charts, and a numbered "What to do" list at the top.
+
+It also **remembers warnings from earlier reports**. A warning that clears by itself in four minutes looks harmless, but
+if it comes up on three days in a month, the report says so and lists the dates.
 
 ## Install (about 10 minutes)
 
@@ -61,18 +63,35 @@ Step-by-step pictures and answers to common problems are in the **[wiki](https:/
 Good: keep it. The two work together. This one reads your battery size, pack count and SOC floor straight from that
 integration's sensors, and both use the same `pylxpweb` library at compatible versions.
 
-**Fewer requests to EG4 (beta).** Under **Configure → Data source** you can pick **Home Assistant history**.
-Reports are then built from the EG4 Web Monitor sensor history already in your Home Assistant, so a report makes no
-extra requests to EG4. EG4 Web Monitor still connects to EG4 the way you set it up.
+## How often it contacts EG4
+
+EG4 hasn't published a request limit, but some owners report being locked out for a day after software asked too often.
+So this integration asks for very little:
+
+- **It never polls in the background.** It only contacts EG4 when a report runs: when you press Generate, once a week, or
+  after an outage, if you turned those on.
+- **One download per report**, plus a sign-in when needed. If EG4 Web Monitor isn't installed, one more request reads your
+  battery limits. The inverter's grid limits are read about once a month (three requests).
+- **Pressing Generate again** while a report is being built does nothing, and the same report within 5 minutes reuses the
+  log it already has.
+- **If EG4 refuses a request, it waits**: 5 minutes, then 30 minutes, then 2 hours if it keeps refusing. Restarting Home
+  Assistant doesn't skip the wait.
+
+### No requests at all: use your Home Assistant history
+
+If you have [EG4 Web Monitor](https://github.com/joyfulhouse/eg4_web_monitor), open **Configure → Data source** and pick
+**Home Assistant history**. The report is then built from the sensor history you already have and asks EG4 for nothing.
+EG4 Web Monitor keeps its own connection to EG4, so its polling settings still matter.
+
 Good to know:
 
-- It can only go back as far as Home Assistant keeps history (10 days unless you changed it).
+- It goes back only as far as Home Assistant keeps history (10 days unless you changed it).
 - Energy per array is worked out from each array's power, then matched to the inverter's own daily total.
-- Battery cell spread is the widest one inside a single pack, so it can read lower than the export.
+- Battery cell spread is the widest one inside a single pack, so it can read lower than the EG4 log.
 - The energy counter cross-check shows "No data", because those counters aren't in the sensors.
 - The grid trip voltage is the last one read from your inverter, or 264 V if it was never read. You can set it yourself.
-- Tested against the export on a FlexBOSS21. If a key sensor is missing on yours, the report stops and names it. Please
-  open an issue if that happens.
+- Over a week on a FlexBOSS 21, solar matched the EG4 log within 0.1 kWh a day per array. If a key sensor is missing on
+  your model, the report stops and names it. Please open an issue if that happens.
 
 ## The 22 checks
 
@@ -87,7 +106,7 @@ Each check is rated **OK**, **Info** (worth knowing), **Watch** (keep an eye on 
 | Data | Logger gaps · Energy counter cross-check |
 
 Fault and warning codes are decoded into plain language and judged **one-off** (cleared on its own, often during a grid
-blip) or **repeating**. Codes it doesn't know are flagged Watch, never ignored. Details are on the
+blip) or **repeating**, within the report and over the last 30 days. Codes it doesn't know are flagged Watch, never ignored. Details are on the
 [Checks Explained](https://github.com/papac0rn/ha-eg4-solar-report/wiki/Checks-Explained) wiki page.
 
 The report only sees what the inverter logs. Limits such as the 264 V trip point are typical values; check them
