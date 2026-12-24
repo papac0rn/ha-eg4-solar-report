@@ -62,7 +62,7 @@ td.l,th.l{text-align:left;white-space:normal}
 td.hot{color:var(--act)} tr.tot td{font-weight:600;background:var(--panel2)}
 th.m1{color:var(--south)} th.m2{color:var(--east)} th.m3{color:var(--west)}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
-.d-ok{background:var(--ok)} .d-info{background:var(--info)} .d-watch{background:var(--watch)} .d-act{background:var(--act)}
+.d-ok{background:var(--ok)} .d-info{background:var(--info)} .d-watch{background:var(--watch)} .d-act{background:var(--act)} .d-no_data{background:var(--faint)}
 .note{color:var(--faint);font-size:11.5px}
 .ledger{display:flex;flex-direction:column;border:1px solid var(--rule)}
 .row{display:grid;grid-template-columns:74px 210px minmax(0,1fr);gap:4px 16px;padding:12px 14px;background:var(--panel);border-top:1px solid var(--rule)}

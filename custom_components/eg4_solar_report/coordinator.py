@@ -291,18 +291,19 @@ class ReportManager:
             previous = self.report
             had_error = self.error is not None
             try:
-                exports: dict[str, list[bytes]] = {}
-                for serial in self.entry.data[CONF_INVERTERS]:
-                    # One workbook per inverter, one sheet per day
-                    exports[serial] = [await self.client.async_download_export(serial, start, end)]
+                primary = self.entry.data[CONF_INVERTERS][0]
+                # analyzer.build_report currently analyzes the primary inverter only; skip extra cloud downloads
+                exports: dict[str, list[bytes]] = {
+                    primary: [await self.client.async_download_export(primary, start, end)]
+                }
                 try:
-                    raw = await self.client.async_read_grid_protection(self.entry.data[CONF_INVERTERS][0])
+                    raw = await self.client.async_read_grid_protection(primary)
                 except Eg4Error as err:
                     _LOGGER.debug("Grid-protection read failed: %s", err)
                     raw = {}
                 if raw:
                     self.grid_protection_raw = raw
-                fw = ha_eg4.firmware(self.hass, self.entry.data[CONF_INVERTERS][0])
+                fw = ha_eg4.firmware(self.hass, primary)
                 if fw and self.firmware and fw != self.firmware:
                     self.firmware_changed = {"from": self.firmware, "to": fw, "date": dt_util.now().strftime("%b %d")}
                 if fw:
