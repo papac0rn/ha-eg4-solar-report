@@ -181,7 +181,7 @@ class Eg4SolarReportCard extends HTMLElement {
       <header>
         <div>
           <div class="ttl">${a.period === "7 days" ? "Week review" : a.period === "Today" ? "Day review" : "Solar Report"}</div>
-          <div class="id"><b>${esc(range)}</b>${a.samples ? ` · ${Number(a.samples).toLocaleString()} samples @ ${esc(a.interval_min)} min` : ""}${a.firmware ? ` · FW ${esc(a.firmware)}` : ""}</div>
+          <div class="id"><b>${esc(range)}</b>${a.samples ? ` · ${Number(a.samples).toLocaleString()} samples @ ${esc(a.interval_min)} min` : ""}${a.firmware ? ` · FW ${esc(a.firmware)}` : ""}${a.data_source ? ` · ${a.data_source === "recorder" ? "Home Assistant history" : "EG4 export"}` : ""}</div>
         </div>
         ${controls}
       </header>`;

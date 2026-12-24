@@ -344,7 +344,12 @@ class ReportManager:
                 fw = ha_eg4.firmware(self.hass, primary)
                 fw_changed = bool(fw and self.firmware and fw != self.firmware)
                 if fw_changed:
-                    self.firmware_changed = {"from": self.firmware, "to": fw, "date": dt_util.now().strftime("%b %d")}
+                    today = dt_util.now()
+                    self.firmware_changed = {
+                        "from": self.firmware, "to": fw, "date": today.strftime("%b %d"), "on": today.date().isoformat()
+                    }
+                    # An update can reset the grid limits, so read them again even if this run can't
+                    self.grid_protection_updated = None
                 if fw:
                     self.firmware = fw
                 if data_source == DATA_SOURCE_RECORDER:

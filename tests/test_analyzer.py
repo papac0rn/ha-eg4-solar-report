@@ -483,9 +483,19 @@ def test_firmware_in_report_and_change_chip():
     r = _day_report({"firmware": "FAAB-2727"})
     assert r["firmware"] == "FAAB-2727"
     assert not any(c["label"].startswith("Firmware") for c in r["chips"])
-    r = _day_report({"firmware": "FAAB-2801", "firmware_changed": {"from": "FAAB-2727", "to": "FAAB-2801", "date": "Oct 20"}})
-    chip = next(c for c in r["chips"] if c["label"].startswith("Firmware"))
-    assert chip == {"label": "Firmware changed FAAB-2727 → FAAB-2801 (Oct 20)", "status": "info"}
+    def chips(**when):
+        changed = {"from": "FAAB-2727", "to": "FAAB-2801", **when}
+        r = _day_report({"firmware": "FAAB-2801", "firmware_changed": changed})
+        return [c for c in r["chips"] if c["label"].startswith("Firmware")]
+
+    assert chips(date="Sep 26", on="2026-09-26") == [
+        {"label": "Firmware changed FAAB-2727 → FAAB-2801 (Sep 26)", "status": "info"}
+    ]
+    assert chips(date="Sep 27", on="2026-09-27")  # noticed by the report run the morning after
+    # Not on reports for other days, and not for changes saved before the full date was kept
+    assert not chips(date="Sep 20", on="2026-09-20")
+    assert not chips(date="Oct 20", on="2026-10-20")
+    assert not chips(date="Sep 26")
 
 
 # Array balance and open string (SPEC-025): synthetic days, no real data

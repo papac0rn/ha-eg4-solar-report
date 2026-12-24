@@ -1731,9 +1731,14 @@ def backup_note(c: Ctx) -> Check | None:
     return Check("note_backup", "info", "", title="Backup readiness", detail=detail)
 
 
-def _firmware_chips(settings: dict[str, Any]) -> list[dict[str, str]]:
+def _firmware_chips(settings: dict[str, Any], start: date, end: date) -> list[dict[str, str]]:
+    """Mention a firmware change only on reports that cover it (or end the day before it was noticed)."""
     ch = settings.get("firmware_changed") or {}
-    if ch.get("from") and ch.get("to"):
+    try:
+        on = date.fromisoformat(ch.get("on") or "")
+    except ValueError:
+        return []
+    if ch.get("from") and ch.get("to") and start <= on <= end + timedelta(days=1):
         return [{"label": f"Firmware changed {ch['from']} → {ch['to']} ({ch.get('date', '')})".replace(" ()", ""),
                  "status": "info"}]
     return []
@@ -1960,7 +1965,7 @@ def build_report_from_rows(
         "verdict": verdict,
         "summary": summary,
         "detail": detail,
-        "chips": _chips(checks, alarm_rows) + _firmware_chips(settings),
+        "chips": _chips(checks, alarm_rows) + _firmware_chips(settings, start, end),
         "range": {"start": start.isoformat(), "end": end.isoformat()},
         "through": log.t[-1].isoformat(),
         "samples": len(log),
