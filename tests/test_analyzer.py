@@ -575,3 +575,75 @@ def test_cold_derate_is_not_a_dropout():
     assert row["alarm"] == "Packs (4/4 online, discharge limited)"
     assert row["verdict"] == "info"
     assert row["detail"] == "discharge limit 320 A of 800 A"
+
+
+# --- Missing-column degradation (no_data) & build_report_from_rows ---
+
+
+def _day_rows_without(*drop_cols: str) -> list[dict]:
+    _header, rows = analyzer.parse_export((FIXTURES / "day-2026-09-26.xls").read_bytes())
+    for row in rows:
+        for col in drop_cols:
+            row.pop(col, None)
+    return rows
+
+
+def test_build_report_from_rows_matches_build_report(day_report):
+    _header, rows = analyzer.parse_export((FIXTURES / "day-2026-09-26.xls").read_bytes())
+    from_rows = analyzer.build_report_from_rows(rows, SETTINGS, DAY, DAY)
+    assert from_rows["verdict"] == day_report["verdict"]
+    assert from_rows["counts"] == day_report["counts"]
+    assert from_rows["checks"] == day_report["checks"]
+
+
+def test_verdict_ignores_no_data():
+    assert analyzer.verdict_for([Check("grid_outages", "no_data", "No data")]) == "healthy"
+    assert analyzer.verdict_for([Check("grid_outages", "no_data", "No data"), Check("grid_high_voltage", "watch", "x")]) == "watch"
+    checks = [Check("grid_high_voltage", "no_data", "No data")]
+    analyzer.apply_known_issues(checks, {"grid_high_voltage"})
+    assert checks[0].severity == "no_data"
+
+
+@pytest.mark.parametrize("col", ["vacr", "SOC(%)", "ppv1", "ePv1Day"])
+def test_missing_formerly_required_columns_do_not_crash(col):
+    r = analyzer.build_report_from_rows(_day_rows_without(col), SETTINGS, DAY, DAY)
+    assert len(r["checks"]) == 22
+    assert sum(r["counts"].values()) == 22
+    no_data_ids = {c["id"] for c in r["checks"] if c["status"] == "no_data"}
+    finding_ids = {f["id"] for f in r["findings"]}
+    assert no_data_ids.isdisjoint(finding_ids)
+
+
+def test_missing_min_cell_voltage_does_not_crash():
+    r = analyzer.build_report_from_rows(_day_rows_without("MinCellVoltage"), SETTINGS, DAY, DAY)
+    assert sum(r["counts"].values()) == 22
+    assert _check(r, "battery_cell_balance")["status"] == "no_data"
+    assert _check(r, "battery_cell_voltage")["status"] in ("ok", "watch", "act")
+
+
+@pytest.mark.parametrize("drop_cols,expected_no_data", [
+    (("vacr",), ("grid_outages", "grid_high_voltage", "grid_low_voltage")),
+    (("fac",), ("grid_frequency",)),
+    (("warningCode",), ("inverter_warnings", "grid_transient", "battery_pack_dropout")),
+    (("faultCode",), ("inverter_faults",)),
+    (("MaxCellVoltage", "MinCellVoltage"), ("battery_cell_balance", "battery_cell_voltage")),
+    (("MaxCellTemp", "MinCellTemp"), ("battery_cell_temperature",)),
+    (("SOH",), ("battery_soh",)),
+    (("maxDischgCurr",), ("battery_packs_online",)),
+    (("pLoad",), ("battery_grid_carrying_load",)),
+    (("pinv",), ("inverter_output_ceiling",)),
+    (("tradiator1", "tradiator2", "tradiator3"), ("inverter_heatsink",)),
+    (("vpv1", "vpv2", "vpv3"), ("inverter_pv_voltage", "arrays_open_string")),
+    (("ppv1", "ppv2", "ppv3"), ("arrays_balance", "arrays_open_string", "inverter_mppt_current")),
+    (("ePv1Day", "ePv2Day", "ePv3Day"), ("data_counter_crosscheck",)),
+    (("ePv1All", "ePv2All", "ePv3All"), ("data_counter_crosscheck",)),
+])
+def test_missing_columns_return_no_data_not_ok(drop_cols, expected_no_data):
+    r = analyzer.build_report_from_rows(_day_rows_without(*drop_cols), SETTINGS, DAY, DAY)
+    assert sum(r["counts"].values()) == 22
+    for cid in expected_no_data:
+        chk = _check(r, cid)
+        assert chk["status"] == "no_data", (drop_cols, cid, chk)
+        assert "No data" in chk["result"], (drop_cols, cid, chk)
+    if "faultCode" in drop_cols:
+        assert "with inverter faults" not in r["summary"]
