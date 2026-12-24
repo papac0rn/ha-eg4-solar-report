@@ -71,6 +71,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Grid-protection voltage limits and Volt-Watt curves rarely change; refresh every 30 days or on firmware change
+GRID_PROT_CACHE_TTL = timedelta(days=30)
+
 
 class ReportManager:
     """Owns the report controls, runs the analyzer, and schedules the automatic runs."""
@@ -87,8 +90,9 @@ class ReportManager:
         self.period: str = PERIOD_TODAY
         self.end_date: date = dt_util.now().date()
         self.report: dict[str, Any] | None = None
-        # The inverter's grid-protection parameters (read-only), refreshed on each report run
+        # The inverter's grid-protection parameters (read-only), cached in Store with a 30-day TTL
         self.grid_protection_raw: dict[str, Any] = {}
+        self.grid_protection_updated: datetime | None = None
         # Last firmware seen, and the most recent change, so a behaviour shift can be tied to an update
         self.firmware: str | None = None
         self.firmware_changed: dict[str, str] | None = None
@@ -125,6 +129,9 @@ class ReportManager:
         self.report = saved.get("report")
         self.firmware = saved.get("firmware")
         self.firmware_changed = saved.get("firmware_changed")
+        self.grid_protection_raw = saved.get("grid_protection_raw") or {}
+        if saved.get("grid_protection_updated"):
+            self.grid_protection_updated = dt_util.parse_datetime(saved["grid_protection_updated"])
         self.period = saved.get("period", self.period)
         if saved.get("last_generated"):
             self.last_generated = dt_util.parse_datetime(saved["last_generated"])
@@ -141,6 +148,10 @@ class ReportManager:
             "charts": {k: v.decode("utf-8") for k, v in self.charts.items()},
             "firmware": self.firmware,
             "firmware_changed": self.firmware_changed,
+            "grid_protection_raw": self.grid_protection_raw,
+            "grid_protection_updated": (
+                self.grid_protection_updated.isoformat() if self.grid_protection_updated else None
+            ),
         })
 
     @callback
@@ -279,6 +290,38 @@ class ReportManager:
             },
         }
 
+    async def _async_refresh_grid_protection(self, serial: str, *, force: bool = False) -> None:
+        """Keep static grid-protection registers cached (30-day TTL) while keeping SOC cut-offs fresh."""
+        now = dt_util.utcnow()
+        cache_fresh = (
+            not force
+            and bool(self.grid_protection_raw)
+            and self.grid_protection_updated is not None
+            and (now - self.grid_protection_updated) < GRID_PROT_CACHE_TTL
+        )
+        if not cache_fresh:
+            try:
+                raw = await self.client.async_read_grid_protection(serial)
+            except Eg4Error as err:
+                _LOGGER.debug("Grid-protection read failed: %s", err)
+                return
+            if raw:
+                self.grid_protection_raw = raw
+                self.grid_protection_updated = now
+            return
+        # Static grid limits are cached; only refresh the 1 SOC block if HA entities don't already supply live cut-offs
+        has_live_floor = bool(self.entry.options.get(OPT_FLOOR_ENTITY)) or ha_eg4.soc_floor(self.hass, serial) is not None
+        has_live_cutoff = ha_eg4.off_grid_cutoff(self.hass, serial) is not None
+        if has_live_floor and has_live_cutoff:
+            return
+        try:
+            soc_raw = await self.client.async_read_grid_protection(serial, ranges=gridprot.SOC_READ_RANGES)
+        except Eg4Error as err:
+            _LOGGER.debug("SOC cut-off register refresh failed: %s", err)
+            return
+        if soc_raw:
+            self.grid_protection_raw = {**self.grid_protection_raw, **soc_raw}
+
     async def async_generate(
         self, period: str | None = None, end_date: date | None = None, trigger: str = "manual"
     ) -> None:
@@ -296,18 +339,13 @@ class ReportManager:
                 exports: dict[str, list[bytes]] = {
                     primary: [await self.client.async_download_export(primary, start, end)]
                 }
-                try:
-                    raw = await self.client.async_read_grid_protection(primary)
-                except Eg4Error as err:
-                    _LOGGER.debug("Grid-protection read failed: %s", err)
-                    raw = {}
-                if raw:
-                    self.grid_protection_raw = raw
                 fw = ha_eg4.firmware(self.hass, primary)
-                if fw and self.firmware and fw != self.firmware:
+                fw_changed = bool(fw and self.firmware and fw != self.firmware)
+                if fw_changed:
                     self.firmware_changed = {"from": self.firmware, "to": fw, "date": dt_util.now().strftime("%b %d")}
                 if fw:
                     self.firmware = fw
+                await self._async_refresh_grid_protection(primary, force=fw_changed)
                 settings = self._settings()
                 report = await self.hass.async_add_executor_job(
                     analyzer.build_report, exports, settings, start, end

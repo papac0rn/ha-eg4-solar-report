@@ -647,3 +647,11 @@ def test_missing_columns_return_no_data_not_ok(drop_cols, expected_no_data):
         assert "No data" in chk["result"], (drop_cols, cid, chk)
     if "faultCode" in drop_cols:
         assert "with inverter faults" not in r["summary"]
+
+
+def test_soc_read_ranges_cover_soc_cutoff_registers():
+    from pylxpweb.constants import registers
+
+    covered = {r for start, count in gridprot.SOC_READ_RANGES for r in range(start, start + count)}
+    assert registers.HOLD_DISCHG_CUT_OFF_SOC_EOD in covered
+    assert registers.HOLD_SOC_LOW_LIMIT_EPS_DISCHG in covered
