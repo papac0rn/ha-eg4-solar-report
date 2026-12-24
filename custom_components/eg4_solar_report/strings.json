@@ -139,7 +139,7 @@
           "hv_watch": "0 = automatic: 4 V under the trip. Or set a voltage.",
           "hv_act": "0 = automatic: read from your inverter's own over-voltage setting (264 V is assumed if it can't be read). Set a voltage only to override it.",
           "floor_entity": "An entity that holds your normal on-grid floor %, for example a reserve helper. Use it if automations raise the inverter's floor for a while (EV charging, storm holds). Leave empty to use the inverter's setting.",
-          "data_source": "Monitor Center export downloads the full .xls log (most complete). Home Assistant Recorder builds the report locally from EG4 Web Monitor sensors with zero cloud calls (missing sensors degrade cleanly to No data)."
+          "data_source": "Monitor Center export downloads the full .xls log (most complete). Home Assistant history builds the report from the sensors EG4 Web Monitor already keeps, so the report makes no extra requests to EG4. EG4 Web Monitor keeps its own connection to EG4 as before."
         }
       },
       "temperatures": {
@@ -196,7 +196,7 @@
     "data_source": {
       "options": {
         "export": "Monitor Center export (cloud .xls)",
-        "recorder": "Home Assistant Recorder (zero cloud, requires EG4 Web Monitor)"
+        "recorder": "Home Assistant history (no extra EG4 requests, needs EG4 Web Monitor)"
       }
     }
   },

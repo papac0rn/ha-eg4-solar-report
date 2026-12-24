@@ -348,7 +348,7 @@ class ReportManager:
                 if fw:
                     self.firmware = fw
                 if data_source == DATA_SOURCE_RECORDER:
-                    # Zero-cloud mode: build rows locally from public EG4 Web Monitor sensor history
+                    # No extra EG4 requests: build rows from the history of EG4 Web Monitor's sensors
                     rows = await recorder_source.async_fetch_rows(self.hass, primary, start, end)
                     settings = self._settings()
                     report = await self.hass.async_add_executor_job(

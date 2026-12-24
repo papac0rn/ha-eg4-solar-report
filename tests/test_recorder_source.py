@@ -1,4 +1,4 @@
-"""The zero-cloud Recorder data source: sensor matching, rebuilding the export's rows, and the diagnostics keys."""
+"""The Recorder data source: sensor matching, rebuilding the export's rows, and the diagnostics keys."""
 from __future__ import annotations
 
 import ast

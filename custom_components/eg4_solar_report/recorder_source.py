@@ -2,7 +2,7 @@
 
 Reads ONLY public Home Assistant entity states (``hass.states``) and Recorder history for the entities the EG4 Web
 Monitor integration publishes, matched by inverter serial like ``ha_eg4.py``. It never touches another
-integration's ConfigEntry or internals, and it makes no EG4 cloud calls.
+integration's ConfigEntry or internals, and it makes no EG4 requests of its own.
 
 How Recorder data differs from the Monitor Center export, and what this module does about it:
 

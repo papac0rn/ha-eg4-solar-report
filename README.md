@@ -61,8 +61,9 @@ Step-by-step pictures and answers to common problems are in the **[wiki](https:/
 Good: keep it. The two work together. This one reads your battery size, pack count and SOC floor straight from that
 integration's sensors, and both use the same `pylxpweb` library at compatible versions.
 
-**Reports without the EG4 cloud (beta).** Under **Configure → Data source** you can pick **Home Assistant Recorder**.
-Reports are then built from the EG4 Web Monitor sensor history already in your Home Assistant, with no EG4 cloud calls.
+**Fewer requests to EG4 (beta).** Under **Configure → Data source** you can pick **Home Assistant history**.
+Reports are then built from the EG4 Web Monitor sensor history already in your Home Assistant, so a report makes no
+extra requests to EG4. EG4 Web Monitor still connects to EG4 the way you set it up.
 Good to know:
 
 - It can only go back as far as Home Assistant keeps history (10 days unless you changed it).
