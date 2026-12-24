@@ -217,6 +217,11 @@ def is_off_grid(settings: Mapping[str, Any]) -> bool:
     return settings.get("system_type") in OFF_GRID_TYPES
 
 
+def live_grid_volts(settings: Mapping[str, Any]) -> float:
+    """Above this the grid is there. A sensor without a grid can read a few volts."""
+    return 0.75 * float(settings.get("nominal_voltage") or 240)
+
+
 def _running_off_grid(log: Log) -> list[bool]:
     return ["off" in s and "grid" in s for s in map(str.lower, log.text("Status"))]
 
@@ -231,7 +236,7 @@ def with_backup_output(log: Log, settings: Mapping[str, Any]) -> Log:
     """
     always = is_off_grid(settings)
     volts = _vals(log.f("vacr"))
-    no_grid = bool(volts) and max(volts) <= 0.75 * float(settings.get("nominal_voltage") or 240)
+    no_grid = bool(volts) and max(volts) <= live_grid_volts(settings)
     off = _running_off_grid(log)
     if not (always or no_grid or any(off)):
         return log
@@ -264,7 +269,7 @@ def with_backup_output(log: Log, settings: Mapping[str, Any]) -> Log:
 def _grid_present(ctx: Ctx, vacr: Sequence[float | None], freq: Sequence[float | None]) -> list[bool]:
     """Whether the grid was there at each sample. The voltage decides; "off grid" alone may be how the owner runs it."""
     log = ctx.log
-    ok = [(v is None or v > 0.75 * ctx.nominal_v) and (f is None or f > 0.9 * ctx.nominal_f)
+    ok = [(v is None or v > live_grid_volts(ctx.settings)) and (f is None or f > 0.9 * ctx.nominal_f)
           for v, f in zip(vacr, freq)]
     if log.no_grid or is_off_grid(ctx.settings):
         return ok

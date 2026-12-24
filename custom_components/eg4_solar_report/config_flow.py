@@ -274,6 +274,7 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
                 key: round(sum(b[key] for b in banks), 1) if all(b.get(key) for b in banks) else None
                 for key in ("ah", "kwh", "packs")
             }
+            self._battery["packs"] = int(self._battery["packs"]) if self._battery["packs"] else None
             self._battery["source"] = banks[0].get("source")
             if self._battery.get("kwh") and self._battery.get("packs") and len(self._data[CONF_INVERTERS]) == 1:
                 # Found it, so don't ask (with several inverters, the total is worth a look). The per-pack limit is learned from the log; all of it is editable in Configure.

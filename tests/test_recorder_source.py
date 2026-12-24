@@ -225,19 +225,23 @@ def test_off_grid_models_can_do_without_grid_sensors():
     states = [SimpleNamespace(entity_id=e, attributes={"unit_of_measurement": u}) for e, u in REAL.items()]
     found = rs.discover_entities(states, SERIAL)
 
-    def off_grid_rows(*gone, off_grid=True):
+    def off_grid_rows(*gone, limit=180, volts=None):
         history = _day_history()
+        if volts is not None:
+            history[INV + "grid_voltage"] = [(t, str(volts)) for t, _v in history[INV + "grid_voltage"]]
         for name in gone:
             del history[INV + name]
-        return rs.build_rows(found, history, DAY, DAY, off_grid=off_grid)
+        return rs.build_rows(found, history, DAY, DAY, off_grid_volts=limit)
 
     # It can't sell, so a missing export sensor is no loss. A hybrid can, so there it still stops the report
     assert off_grid_rows("grid_export_power")
     with pytest.raises(analyzer.AnalyzerError, match="Grid export power"):
-        off_grid_rows("grid_export_power", off_grid=False)
+        off_grid_rows("grid_export_power", limit=None)
     # With a live grid, a missing import would make the house load too low
     with pytest.raises(analyzer.AnalyzerError, match="Grid import power"):
         off_grid_rows("grid_import_power")
+    # A few stray volts are not a grid
+    assert off_grid_rows("grid_import_power", volts=4.7)
     data = off_grid_rows("grid_voltage", "grid_import_power", "grid_export_power")
     for row in data:
         row.pop("eToUserDay", None)

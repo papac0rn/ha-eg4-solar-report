@@ -249,8 +249,8 @@ def test_a_report_without_a_login_never_asks_eg4(monkeypatch):
     coordinator = _import("eg4sr.coordinator")
     asked = []
 
-    async def fetch(_hass, serial, _start, _end, off_grid):
-        assert off_grid is True
+    async def fetch(_hass, serial, _start, _end, off_grid_volts):
+        assert off_grid_volts == 180
         asked.append(serial)
         return rows()
 
@@ -288,3 +288,14 @@ def test_setup_adds_up_separate_batteries(monkeypatch, shared, kwh, packs):
     assert form["step_id"] == "battery"
     values = {str(k): k.default() for k in form["data_schema"].schema}
     assert values["battery_kwh"] == kwh and values["pack_count"] == packs
+
+
+def test_diagnostics_hold_no_part_of_a_serial():
+    diagnostics = _import("eg4sr.diagnostics")
+    report = build({A: rows(), B: rows()})
+    assert any("1111" in f["detail"] for f in report["findings"])
+    manager = SimpleNamespace(report=report, state="healthy", error=None, period="Today", end_date=DAY,
+                              last_generated=None, grid_protection_raw=None)
+    entry = SimpleNamespace(runtime_data=manager, data={"inverters": [A, B], "plant_id": f"web_monitor_{A}"}, options={})
+    text = str(asyncio.run(diagnostics.async_get_config_entry_diagnostics(None, entry)))
+    assert "1111" not in text and "2222" not in text and "'inverters': 2" in text

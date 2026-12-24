@@ -58,6 +58,8 @@ async def async_get_config_entry_diagnostics(
         "report": {
             "range": report.get("range"),
             "counts": report.get("counts"),
-            "findings": report.get("findings", []),
+            "inverters": report.get("inverters"),
+            # That note holds the end of each serial number, and these files get posted in public issues
+            "findings": [f for f in report.get("findings", []) if f.get("id") != "note_parallel"],
         },
     }
