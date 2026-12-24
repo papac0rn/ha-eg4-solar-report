@@ -1,6 +1,14 @@
 {
   "config": {
     "step": {
+      "user": {
+        "title": "Set up EG4 Solar Report",
+        "description": "EG4 Web Monitor already has your inverters, so an EG4 login is optional.",
+        "menu_options": {
+          "web_monitor": "Use EG4 Web Monitor (no EG4 login)",
+          "manual": "Sign in to EG4"
+        }
+      },
       "plant": {
         "title": "Choose your station",
         "data": {
@@ -13,7 +21,11 @@
           "inverters": "Inverters to include",
           "system_type": "System type",
           "parallel_count": "Inverters in parallel",
-          "gridboss": "GridBOSS installed"
+          "gridboss": "GridBOSS installed",
+          "shared_battery": "The inverters share one battery bank"
+        },
+        "data_description": {
+          "inverters": "Tick every inverter that works together. Their energy is added up, and each one is checked by itself."
         }
       },
       "battery": {
@@ -26,9 +38,10 @@
           "cell_v_max": "Maximum cell voltage"
         },
         "data_description": {
-          "battery_kwh": "Enter 0 to work it out from the log.",
+          "battery_kwh": "The whole system. Enter 0 to work it out from the log.",
           "pack_discharge_a": "0 learns it from the log. A pack offline lowers this limit, which is how missing packs are spotted.",
-          "cell_v_max": "3.65 V for LiFePO4 cells."
+          "cell_v_max": "3.65 V for LiFePO4 cells.",
+          "pack_count": "The whole system: every pack on every inverter."
         }
       },
       "arrays": {
@@ -124,7 +137,8 @@
           "hv_watch": "High-voltage Watch threshold",
           "hv_act": "High-voltage Act threshold (inverter trip)",
           "floor_entity": "Normal battery floor (optional)",
-          "data_source": "Data source"
+          "data_source": "Data source",
+          "shared_battery": "The inverters share one battery bank"
         },
         "data_description": {
           "weekly_day": "The weekly report covers the 7 days ending on this day.",

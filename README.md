@@ -10,7 +10,9 @@ It reads your EG4 inverter's own log, either from the **EG4 Monitor Center** (th
 website) or from the history already in your Home Assistant. It runs **22 checks** on it, and tells you **Healthy**, **Watch** or **Act**, with what it found and what to do
 about it. It works on today or on the last 7 days, runs on a schedule if you want, and can run itself after a power outage.
 
-> Built and tested against real FlexBOSS 21 logs. Other EG4 models should work but haven't been tried yet. Please [open an issue](https://github.com/papac0rn/ha-eg4-solar-report/issues) if something looks wrong.
+> **This is a test version (0.3.0-beta.1)** that adds parallel inverters, the 12000XP and FlexBOSS 18, and setup without an
+> EG4 login. It was built from real FlexBOSS 21 logs. Parallel systems, the FlexBOSS 18 and the 12000XP have only been tried
+> with made-up data, so compare the numbers with EG4's app. Please [open an issue](https://github.com/papac0rn/ha-eg4-solar-report/issues) if something looks wrong.
 
 ![The Solar Report page: verdict, readouts, alarm and temperature panels, findings](images/report-top.png)
 
@@ -63,6 +65,32 @@ Step-by-step pictures and answers to common problems are in the **[wiki](https:/
 Good: keep it. The two work together. This one reads your battery size, pack count and SOC floor straight from that
 integration's sensors, and both use the same `pylxpweb` library at compatible versions.
 
+### Setup without an EG4 login
+
+If EG4 Web Monitor is installed, setup offers **Use EG4 Web Monitor (no EG4 login)**. It finds your inverters there and the
+report is built from your Home Assistant history. The inverter's own grid trip limits can't be read this way, so the report
+uses 264 V unless you set another value.
+
+## Parallel inverters
+
+Leave every inverter ticked during setup. The report adds them up for solar, house load, grid, battery and savings, then
+checks each inverter by itself, so a problem says which one has it. If they share one battery bank, say so when asked:
+the bank is then counted once.
+
+- If one inverter has no data for a day, the report says so, because that day's totals are too low.
+- With a GridBOSS, compare import and house load with EG4's app. That combination hasn't been checked.
+
+## Off-grid mode
+
+Any EG4 inverter can run off grid, in an outage or because you set it that way. The house then runs from the backup output,
+and the report counts that as house load.
+
+- If the grid voltage is gone, it's reported as an outage. If the voltage is there and the inverter runs off grid for more
+  than 15 minutes, it's treated as your choice.
+- With no grid power in the whole period, the report says so once and skips the other grid checks.
+- The **12000XP and 6000XP** always run the house this way, so pick your model during setup. Their house load is worked out
+  from solar, battery and grid, and includes the few percent the inverter itself uses.
+
 ## How often it contacts EG4
 
 EG4 hasn't published a request limit, but some owners report being locked out for a day after software asked too often.
@@ -70,7 +98,7 @@ So this integration asks for very little:
 
 - **It never polls in the background.** It only contacts EG4 when a report runs: when you press Generate, once a week, or
   after an outage, if you turned those on.
-- **One download per report**, plus a sign-in when needed. If EG4 Web Monitor isn't installed, one more request reads your
+- **One download per inverter for each report**, plus a sign-in when needed. If EG4 Web Monitor isn't installed, one more request reads your
   battery limits. The inverter's grid limits are read about once a month (three requests).
 - **Pressing Generate again** while a report is being built does nothing, and the same report within 5 minutes reuses the
   log it already has.

@@ -64,6 +64,7 @@ class ReportSensor(ReportEntity, SensorEntity):
             "generated_at": report.get("generated_at"),
             "summary": report.get("summary"),
             "detail": report.get("detail"),
+            "inverters": report.get("inverters"),
             "samples": report.get("samples"),
             "interval_min": report.get("interval_min"),
             "array_names": report.get("array_names"),

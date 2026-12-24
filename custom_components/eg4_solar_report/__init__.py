@@ -121,7 +121,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: Eg4SolarReportConfigEntr
 async def async_unload_entry(hass: HomeAssistant, entry: Eg4SolarReportConfigEntry) -> bool:
     manager: ReportManager = entry.runtime_data
     manager.async_stop()
-    await manager.client.async_close()
+    if manager.client:
+        await manager.client.async_close()
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         other_loaded = [

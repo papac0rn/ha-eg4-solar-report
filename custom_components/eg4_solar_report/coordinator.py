@@ -17,7 +17,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import analyzer, charts, gridprot, ha_eg4, recorder_source, throttle
+from . import analyzer, charts, gridprot, ha_eg4, parallel, recorder_source, throttle
 from .api import Eg4AuthError, Eg4Error, Eg4MonitorClient
 from .const import (
     DOMAIN,
@@ -30,6 +30,7 @@ from .const import (
     CONF_PACK_COUNT,
     CONF_PACK_DISCHARGE_A,
     CONF_PARALLEL_COUNT,
+    CONF_SHARED_BATTERY,
     CONF_PV_MAX_V,
     CONF_SERVICE_CHARGE,
     CONF_UTILITY_NAME,
@@ -86,12 +87,13 @@ class ReportManager:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
-        self.client = Eg4MonitorClient(
+        # Set up from EG4 Web Monitor means no EG4 login, so there is nothing to ask EG4 with
+        self.client: Eg4MonitorClient | None = Eg4MonitorClient(
             async_create_clientsession(hass),
             base_url_for(entry.data),
             entry.data[CONF_USERNAME],
             entry.data[CONF_PASSWORD],
-        )
+        ) if entry.data.get(CONF_USERNAME) else None
         self.period: str = PERIOD_TODAY
         self.end_date: date = dt_util.now().date()
         self.report: dict[str, Any] | None = None
@@ -271,6 +273,7 @@ class ReportManager:
             "system_type": data.get(CONF_SYSTEM_TYPE),
             "parallel_count": int(data.get(CONF_PARALLEL_COUNT, 1)),
             "gridboss": data.get(CONF_GRIDBOSS, False),
+            "shared_battery": option_or_data(opts, data, CONF_SHARED_BATTERY),
             "battery_kwh": option_or_data(opts, data, CONF_BATTERY_KWH),
             "pack_count": int(opts.get(CONF_PACK_COUNT) or data.get(CONF_PACK_COUNT, 0)),
             "pack_discharge_a": option_or_data(opts, data, CONF_PACK_DISCHARGE_A),
@@ -375,8 +378,10 @@ class ReportManager:
             previous = self.report
             had_error = self.error is not None
             try:
-                primary = self.entry.data[CONF_INVERTERS][0]
-                data_source = self.entry.options.get(OPT_DATA_SOURCE, DATA_SOURCE_EXPORT)
+                serials = self.entry.data[CONF_INVERTERS]
+                primary = serials[0]
+                data_source = (self.entry.options.get(OPT_DATA_SOURCE, DATA_SOURCE_EXPORT) if self.client
+                               else DATA_SOURCE_RECORDER)
                 fw = ha_eg4.firmware(self.hass, primary)
                 fw_changed = bool(fw and self.firmware and fw != self.firmware)
                 if fw_changed:
@@ -390,21 +395,18 @@ class ReportManager:
                     self.firmware = fw
                 if data_source == DATA_SOURCE_RECORDER:
                     # No extra EG4 requests: build rows from the history of EG4 Web Monitor's sensors
-                    rows = await recorder_source.async_fetch_rows(self.hass, primary, start, end)
-                    settings = self._settings()
-                    report = await self.hass.async_add_executor_job(
-                        analyzer.build_report_from_rows, rows, settings, start, end
-                    )
+                    members = {s: await recorder_source.async_fetch_rows(self.hass, s, start, end) for s in serials}
                 else:
-                    # analyzer.build_report currently analyzes the primary inverter only; skip extra cloud downloads
-                    exports: dict[str, list[bytes]] = {
-                        primary: [await self._async_get_export(primary, start, end)]
-                    }
+                    # One download per inverter. Parallel inverters share their grid settings, so those are read once
+                    members = {}
+                    for serial in serials:
+                        content = await self._async_get_export(serial, start, end)
+                        members[serial] = await self.hass.async_add_executor_job(
+                            analyzer.rows_from_files, [content], start, end
+                        )
                     await self._async_refresh_grid_protection(primary, force=fw_changed)
-                    settings = self._settings()
-                    report = await self.hass.async_add_executor_job(
-                        analyzer.build_report, exports, settings, start, end
-                    )
+                settings = self._settings()
+                report = await self.hass.async_add_executor_job(parallel.build_report, members, settings, start, end)
                 rendered = await self.hass.async_add_executor_job(
                     charts.render_all, report.pop("_chart_series", report.get("series")),
                     {**settings, **report.get("thresholds", {})},

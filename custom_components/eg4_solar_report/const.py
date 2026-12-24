@@ -31,6 +31,7 @@ CONF_PLANT_NAME = "plant_name"
 CONF_INVERTERS = "inverters"
 CONF_SYSTEM_TYPE = "system_type"
 CONF_PARALLEL_COUNT = "parallel_count"
+CONF_SHARED_BATTERY = "shared_battery"  # parallel inverters on one battery bank (assumed when not asked)
 CONF_GRIDBOSS = "gridboss"
 CONF_BATTERY_KWH = "battery_kwh"
 CONF_PACK_COUNT = "pack_count"
@@ -48,7 +49,7 @@ CONF_HV_ACT = "hv_act"
 CONF_SERVICE_CHARGE = "service_charge"
 CONF_UTILITY_NAME = "utility_name"
 
-SYSTEM_TYPES = ["FlexBOSS21", "FlexBOSS18", "18kPV", "12kPV", "6000XP", "Other"]
+SYSTEM_TYPES = ["FlexBOSS21", "FlexBOSS18", "18kPV", "12kPV", "12000XP", "6000XP", "Other"]
 
 DEFAULT_BATTERY_KWH = 0  # 0 = infer from the log
 DEFAULT_PACK_COUNT = 4
@@ -59,7 +60,11 @@ DEFAULT_ARRAY_NAMES = "Array 1"
 # Inverter limits by system type, used to pre-fill setup. 0 or empty = unknown, so that check is skipped
 SYSTEM_PROFILES = {
     "FlexBOSS21": {"mppt_limits_a": "26,26,15", "pv_max_v": 600, "output_ceiling_kw": 16},
+    "FlexBOSS18": {"mppt_limits_a": "26,26", "pv_max_v": 600, "output_ceiling_kw": 13},
+    "12000XP": {"mppt_limits_a": "35,35", "pv_max_v": 480, "output_ceiling_kw": 12},
 }
+# Other names EG4 gives the off-grid models
+MODEL_ALIASES = {"snaus12k": "12000XP", "snaus15k": "12000XP", "12kxp": "12000XP", "15kxp": "12000XP", "6kxp": "6000XP"}
 EMPTY_PROFILE = {"mppt_limits_a": "", "pv_max_v": 0, "output_ceiling_kw": 0}
 DEFAULT_NOMINAL_VOLTAGE = 240
 DEFAULT_HV_WATCH = 0  # 0 = automatic: 4 V under the trip

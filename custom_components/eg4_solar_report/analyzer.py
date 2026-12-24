@@ -20,7 +20,7 @@ import math
 import statistics
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from . import codes
 from .const import ANSI_SERVICE_LIMIT_V, ASSUMED_TRIP_V, HV_WATCH_MARGIN_V, TEMP_THRESHOLDS
@@ -182,6 +182,7 @@ class Log:
         diffs = [(b - a).total_seconds() / 60 for a, b in zip(self.t, self.t[1:])]
         self.interval = statistics.median(diffs) if diffs else 4.0
         self.diffs = diffs
+        self.no_grid = False  # no grid voltage in the whole period
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -202,6 +203,94 @@ class Log:
 
     def text(self, col: str) -> list[str]:
         return [str(r.get(col, "")) for r in self.rows]
+
+
+# Off-grid running
+
+# These run the house from the backup output even with the grid connected, so "off grid" is their normal state
+OFF_GRID_TYPES = frozenset({"12000XP", "6000XP"})
+# A live grid with "off grid" for longer than this is a choice; shorter is the inverter reconnecting after a blip
+RECONNECT_MAX_MIN = 15
+
+
+def is_off_grid(settings: Mapping[str, Any]) -> bool:
+    return settings.get("system_type") in OFF_GRID_TYPES
+
+
+def _running_off_grid(log: Log) -> list[bool]:
+    return ["off" in s and "grid" in s for s in map(str.lower, log.text("Status"))]
+
+
+def with_backup_output(log: Log, settings: Mapping[str, Any]) -> Log:
+    """Fill in output and load for off-grid running, on any model.
+
+    Off grid, the normal output reads zero and the load is blank or zero: the house runs from the backup output. The
+    off-grid models get both from solar, battery and grid instead, for every sample. Where there is no grid voltage in
+    the whole period, the zeros are dropped so the grid checks don't judge them. A log without any of this is returned
+    as it is.
+    """
+    always = is_off_grid(settings)
+    volts = _vals(log.f("vacr"))
+    no_grid = bool(volts) and max(volts) <= 0.75 * float(settings.get("nominal_voltage") or 240)
+    off = _running_off_grid(log)
+    if not (always or no_grid or any(off)):
+        return log
+    solar = [log.f(col) for col in ("ppv1", "ppv2", "ppv3")]
+    charge, discharge = log.f("pCharge"), log.f("pDisCharge")
+    bought, sold = log.f("pToUser"), log.f("pToGrid")
+    normal, backup = log.f("pinv"), log.f("peps")
+    rows = []
+    for i, source in enumerate(log.rows):
+        row = {k: v for k, v in source.items() if not (no_grid and k in ("vacr", "fac"))}
+        known = charge[i] is not None or discharge[i] is not None
+        through = sum(p[i] or 0 for p in solar) + (discharge[i] or 0) - (charge[i] or 0)
+        load = max(through + (bought[i] or 0) - (sold[i] or 0), 0.0)
+        if always:
+            row.pop("pinv", None)
+            row.pop("pLoad", None)
+            if known:
+                row["pinv"], row["pLoad"] = max(through, 0.0), load
+        elif off[i]:
+            if backup[i]:
+                row["pinv"], row["pLoad"] = max(normal[i] or 0, backup[i]), backup[i]
+            elif known:
+                row["pinv"], row["pLoad"] = max(normal[i] or 0, through, 0.0), load
+        rows.append(row)
+    out = Log(rows)
+    out.no_grid = no_grid
+    return out
+
+
+def _grid_present(ctx: Ctx, vacr: Sequence[float | None], freq: Sequence[float | None]) -> list[bool]:
+    """Whether the grid was there at each sample. The voltage decides; "off grid" alone may be how the owner runs it."""
+    log = ctx.log
+    ok = [(v is None or v > 0.75 * ctx.nominal_v) and (f is None or f > 0.9 * ctx.nominal_f)
+          for v, f in zip(vacr, freq)]
+    if log.no_grid or is_off_grid(ctx.settings):
+        return ok
+    unsure = [off and present for off, present in zip(_running_off_grid(log), ok)]
+    for a, b in _runs(unsure):
+        short = (log.t[b] - log.t[a]).total_seconds() / 60 + log.interval <= RECONNECT_MAX_MIN
+        for i in range(a, b + 1):
+            if short or vacr[i] is None:
+                ok[i] = False
+    return ok
+
+
+def _backup_energy(log: Log, idx: Sequence[int], off: Sequence[bool]) -> float:
+    """kWh the backup output gave the house on one day while off grid, or while nothing was logged."""
+    total = last = 0.0
+    before: int | None = None
+    for i in idx:
+        v = log.f("eEpsDay")[i]
+        if v is None:
+            continue
+        since = log.t[before] if before is not None else datetime.combine(log.t[i].date(), datetime.min.time())
+        gap = (log.t[i] - since).total_seconds() / 60 > RECONNECT_MAX_MIN
+        if v > last and (off[i] or (before is not None and off[before]) or gap):
+            total += v - last
+        last, before = max(last, v), i
+    return total
 
 
 # Small helpers
@@ -316,6 +405,7 @@ class Ctx:
     array_names: list[str] = field(default_factory=list)
     daily: list[dict[str, Any]] = field(default_factory=list)
     grid_ok: list[bool] = field(default_factory=list)
+    off_grid: list[bool] = field(default_factory=list)
     pv_kw: list[float | None] = field(default_factory=list)
     export_kw: list[float | None] = field(default_factory=list)
     import_kw: list[float | None] = field(default_factory=list)
@@ -379,17 +469,15 @@ def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ct
 
     ctx.nominal_v = float(settings.get("nominal_voltage") or 240)
     _set_voltage_limits(ctx, settings)
-    fac = _vals(log.f("fac"))
+    fac = [f for f in _vals(log.f("fac")) if f > 0]
     ctx.nominal_f = 50.0 if fac and statistics.median(fac) < 55 else 60.0
 
+    off_grid = is_off_grid(settings)
     vacr, freq = log.f("vacr"), log.f("fac")
-    status = [s.lower() for s in log.text("Status")]
-    ctx.grid_ok = [
-        # A missing voltage reading is not evidence of an outage
-        (v is None or v > 0.75 * ctx.nominal_v) and (f is None or f > 0.9 * ctx.nominal_f)
-        and not ("off" in s and "grid" in s)
-        for v, f, s in zip(vacr, freq, status)
-    ]
+    ctx.grid_ok = _grid_present(ctx, vacr, freq)
+    running_off = _running_off_grid(log)
+    # The on-grid battery floor doesn't apply here
+    ctx.off_grid = [off and (log.no_grid or not off_grid) for off in running_off]
     ppv = [log.f(f"ppv{k}") for k in (1, 2, 3)]
     ctx.pv_kw = [
         None if all(p[i] is None for p in ppv) else sum((p[i] or 0) for p in ppv) / 1000
@@ -417,6 +505,10 @@ def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ct
 
         arrays = [day_max(f"ePv{k + 1}Day") for k in range(count)]
         export, imp, inv = day_max("eToGridDay"), day_max("eToUserDay"), day_max("eInvDay")
+        if off_grid:
+            inv = sum(arrays) + day_max("eDisChgDay") - day_max("eChgDay")
+        else:
+            inv += _backup_energy(log, idx, running_off)
         socs = _vals(soc[i] for i in idx)
         volts = _vals(vacr[i] for i in idx)
         over = sum(1 for i in idx if (vacr[i] or 0) > ANSI_SERVICE_LIMIT_V)
@@ -432,7 +524,7 @@ def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ct
             "load": round(inv + imp - export, 1),
             "export": round(export, 1),
             "import": round(imp, 1),
-            "self_pct": round((1 - imp / (inv + imp - export)) * 100, 1) if inv + imp - export > 0 else None,
+            "self_pct": round(max(1 - imp / (inv + imp - export), 0) * 100, 1) if inv + imp - export > 0 else None,
             "charge": round(day_max("eChgDay"), 1),
             "discharge": round(day_max("eDisChgDay"), 1),
             "soc_min": min(socs) if socs else None,
@@ -449,7 +541,8 @@ def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ct
         ctx.soc_floor = _infer_soc_floor(log)
         ctx.soc_floor_source = "seen in the log" if ctx.soc_floor is not None else ""
     if ctx.soc_floor is not None:
-        under = [i for i, v in enumerate(soc) if v is not None and v < ctx.soc_floor - 1 and ctx.grid_ok[i]]
+        under = [i for i, v in enumerate(soc) if v is not None and v < ctx.soc_floor - 1 and ctx.grid_ok[i]
+                 and not ctx.off_grid[i]]
         ctx.soc_floor_from = under[-1] + 1 if under else 0
     return ctx
 
@@ -485,6 +578,13 @@ def _infer_soc_floor(log: Log) -> float | None:
 
 
 def rule_grid_outages(c: Ctx) -> Check:
+    if c.log.no_grid:
+        return Check(
+            "grid_outages", "info", "No grid power in this period", title="No grid power in this period",
+            detail="Normal if this system has no utility connection; the other grid checks are skipped. "
+                   "If it has one, the grid was out the whole time.",
+            action="None.",
+        )
     if not _vals(c.log.f("vacr")):
         return Check("grid_outages", "no_data", "No data (grid voltage not logged)")
     events = _runs([not ok for ok in c.grid_ok])
@@ -1012,7 +1112,8 @@ def merge_code_history(
     merged = {code: set(days) for code, days in history.items()}
     for row in report_codes:
         if row.get("days"):
-            merged.setdefault(row["code"], set()).update(row["days"])
+            # In a parallel system the same code is counted for each inverter by itself
+            merged.setdefault(row.get("history_key") or row["code"], set()).update(row["days"])
     kept = {code: sorted(d for d in days if d >= oldest) for code, days in merged.items()}
     return {code: days for code, days in kept.items() if days}
 
@@ -1533,7 +1634,8 @@ def _notes(c: Ctx) -> list[Check]:
                                   "day. It is the largest single lever on how deep the battery cycles."))
     if c.soc_floor is not None:
         soc = log.f("SOC(%)")
-        hits = [i for i, v in enumerate(soc) if v is not None and v <= c.soc_floor and i >= c.soc_floor_from]
+        hits = [i for i, v in enumerate(soc) if v is not None and v <= c.soc_floor and i >= c.soc_floor_from
+                and not c.off_grid[i]]
         if hits:
             i = hits[0]
             notes.append(Check("note_low_soc", "info", "",
@@ -1563,6 +1665,8 @@ def _notes(c: Ctx) -> list[Check]:
 
 
 def mppt_labels(c: Ctx) -> list[str]:
+    if c.settings.get("solar_by_inverter"):
+        return list(c.array_names)
     return [f"MPPT{k + 1} · {name}" for k, name in enumerate(c.array_names)]
 
 
@@ -1737,7 +1841,7 @@ def apply_known_issues(checks: list[Check], known_ids: set[str]) -> list[Check]:
 def self_sufficiency_tile(c: Ctx) -> dict[str, str]:
     load = sum(d["load"] for d in c.daily)
     imp = sum(d["import"] for d in c.daily)
-    pct = (load - imp) / load * 100 if load > 0 else None
+    pct = max(load - imp, 0) / load * 100 if load > 0 else None
     return {"label": "Self-sufficiency", "value": f"{pct:.1f} %" if pct is not None else "–",
             "sub": f"{imp:.1f} of {load:.0f} kWh from the grid" if pct is not None else ""}
 
@@ -1746,8 +1850,8 @@ def _floor_nights(c: Ctx) -> int:
     """Nights the bank reached its floor (a morning before noon belongs to the night before)."""
     if c.soc_floor is None:
         return 0
-    nights = {(ts - timedelta(hours=12)).date() for ts, v in zip(c.log.t, c.log.f("SOC(%)"))
-              if v is not None and v <= c.soc_floor + 0.5}
+    nights = {(ts - timedelta(hours=12)).date() for ts, v, off in zip(c.log.t, c.log.f("SOC(%)"), c.off_grid)
+              if v is not None and v <= c.soc_floor + 0.5 and not off}
     return len(nights)
 
 
@@ -1868,10 +1972,10 @@ def _stats(c: Ctx) -> list[dict[str, str]]:
     credit = float(c.settings.get("export_credit") or 0)
     stats = [{"label": "PV harvest", "value": f"{pv:.0f} kWh",
               "sub": f"best day {best['pv']:.1f} on {best['day']}" if len(daily) > 1 else f"peak {best['peak_kw']:.1f} kW"}]
-    for k, name in enumerate(c.array_names):
+    for k, name in enumerate(mppt_labels(c)):
         p = log.kw(f"ppv{k + 1}")
         top, top_t, _i = _max_at(log.t, p)
-        stats.append({"label": f"MPPT{k + 1} · {name}", "value": f"{sum(d['arrays'][k] for d in daily):.0f} kWh",
+        stats.append({"label": name, "value": f"{sum(d['arrays'][k] for d in daily):.0f} kWh",
                       "sub": f"peak {top:.2f} kW on {_day(top_t)}" if top is not None else ""})
     loads = [d["load"] for d in daily if not d["partial"]] or [d["load"] for d in daily]
     stats.append({"label": "House load", "value": f"{load:.0f} kWh",
@@ -1881,7 +1985,7 @@ def _stats(c: Ctx) -> list[dict[str, str]]:
     stats.append({"label": "Imported", "value": f"{imp:.1f} kWh",
                   "sub": f"≈ ${imp * rate:.2f} at {rate * 100:.1f}¢" if rate else ""})
     stats.append(self_sufficiency_tile(c))
-    avoided, credit_v = (load - imp) * rate, export * credit
+    avoided, credit_v = max(load - imp, 0) * rate, export * credit
     stats.append({"label": "Value", "value": f"≈ ${avoided + credit_v:.0f}",
                   "sub": f"${avoided:.0f} avoided + ${credit_v:.0f} export credit"})
     socs = _vals(log.f("SOC(%)"))
@@ -1917,7 +2021,7 @@ def _summary(c: Ctx, checks: Sequence[Check], verdict: str) -> tuple[str, str]:
     lead = {"healthy": "Good", "watch": "Mostly good", "act": "Needs attention this"}[verdict]
     pv_logged = any(_vals(c.log.f(f"ePv{k}Day")) for k in (1, 2, 3))
     first = (f"{lead} {span}. " + (f"{pv:.0f} kWh harvested" if pv_logged else "PV energy not logged")
-             + (f", {(1 - imp / load) * 100:.1f} % self-supplied" if load else "")
+             + (f", {max(1 - imp / load, 0) * 100:.1f} % self-supplied" if load else "")
              + (", zero faults." if faults.severity == "ok" else ("" if faults.severity == "no_data" else ", with inverter faults.")))
     worst = sorted((x for x in checks if x.severity in ("act", "watch")),
                    key=lambda x: -SEVERITY_ORDER[x.severity])
@@ -2000,13 +2104,17 @@ def build_report(
     """
     if not exports:
         raise AnalyzerError("No exports to analyze")
-    # Per-sample checks run on the first inverter; parallel systems are a later addition
-    serial = next(iter(exports))
+    # One inverter. parallel.build_report adds up the inverters of a parallel system
+    return build_report_from_rows(rows_from_files(next(iter(exports.values())), start, end), settings, start, end)
+
+
+def rows_from_files(files: Iterable[bytes], start: date, end: date) -> list[dict[str, Any]]:
+    """The samples of one inverter's exports that fall in the range."""
     rows: list[dict[str, Any]] = []
-    for content in exports[serial]:
+    for content in files:
         _header, file_rows = parse_export(content)
         rows.extend(r for r in file_rows if start <= r["_t"].date() <= end)
-    return build_report_from_rows(rows, settings, start, end)
+    return rows
 
 
 def build_report_from_rows(
@@ -2019,14 +2127,28 @@ def build_report_from_rows(
     log = Log(rows)
     if len(log) < 10:
         raise AnalyzerError("The exports for this range contain no data")
+    log = with_backup_output(log, settings)
 
     c = _build_ctx(log, settings, start, end)
     checks = [rule(c) for rule in RULES]
     occ = {"fault": code_occurrences(c, "fault"), "warning": code_occurrences(c, "warning"), "bms": bms_occurrences(c)}
+    return assemble(c, checks, occ, _notes(c))
+
+
+def assemble(
+    c: Ctx,
+    checks: list[Check],
+    occ: dict[str, list[dict[str, Any]]],
+    notes: list[Check],
+    *,
+    temps: list[dict[str, Any]] | None = None,
+    mppt: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """The report from finished checks. A parallel system passes its own per-inverter tables."""
+    log, settings, start, end = c.log, c.settings, c.start, c.end
     thresholds = {"hv_watch": c.hv_watch, "hv_act": c.hv_act, "trip_source": c.trip_source, "trip_seconds": c.trip_seconds}
     known = {s.strip() for s in settings.get("known_issues", "").split(",") if s.strip()}
     apply_known_issues(checks, known)
-    notes = _notes(c)
 
     counts = {sev: 0 for sev in SEVERITY_ORDER}
     for x in checks:
@@ -2047,7 +2169,7 @@ def build_report_from_rows(
         "load": round(sum(d["load"] for d in c.daily), 1),
         "export": round(sum(d["export"] for d in c.daily), 1),
         "import": round(sum(d["import"] for d in c.daily), 1),
-        "self_pct": (round((1 - sum(d["import"] for d in c.daily) / sum(d["load"] for d in c.daily)) * 100, 1)
+        "self_pct": (round(max(1 - sum(d["import"] for d in c.daily) / sum(d["load"] for d in c.daily), 0) * 100, 1)
                      if sum(d["load"] for d in c.daily) > 0 else None),
         "h_over": round(sum(d["h_over"] for d in c.daily), 1),
         "clip_min": sum(d["clip_min"] for d in c.daily),
@@ -2062,14 +2184,15 @@ def build_report_from_rows(
         "range": {"start": start.isoformat(), "end": end.isoformat()},
         "through": log.t[-1].isoformat(),
         "samples": len(log),
+        "inverters": 1,
         "interval_min": round(log.interval, 1),
         "array_names": c.array_names,
         "array_labels": mppt_labels(c),
         "temp_unit": "°F" if _fahrenheit(c) else "°C",
-        "temperatures": temperatures(c),
+        "temperatures": temperatures(c) if temps is None else temps,
         "alarms": alarm_rows,
         "codes": occ["fault"] + occ["warning"] + occ["bms"],
-        "mppt": mppt_rows(c),
+        "mppt": mppt_rows(c) if mppt is None else mppt,
         "battery_kwh": c.battery_kwh,
         "thresholds": thresholds,
         "firmware": settings.get("firmware"),

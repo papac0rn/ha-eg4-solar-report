@@ -6,6 +6,13 @@ and inference from the log. Entity ids follow that integration's naming, keyed b
 from __future__ import annotations
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+
+from . import recorder_source
+
+WEB_MONITOR_DOMAIN = "eg4_web_monitor"
+# An inverter has these; a GridBOSS, a battery bank and a parallel group do not
+INVERTER_COLUMNS = {"ppv1", "pinv"}
 
 # Nominal voltage of a 16-cell LiFePO4 pack, for Ah -> kWh
 NOMINAL_PACK_V = 51.2
@@ -30,6 +37,20 @@ def _find(hass: HomeAssistant, domain: str, serial: str, suffix: str) -> float |
             if value is not None:
                 return value
     return None
+
+
+def inverters(hass: HomeAssistant) -> list[dict[str, str]]:
+    """The inverters EG4 Web Monitor already has, as {serial, model}, so setup can go without an EG4 login."""
+    sensors = hass.states.async_all("sensor")
+    found: dict[str, str] = {}
+    for device in dr.async_get(hass).devices.values():
+        for identifier in device.identifiers:
+            if identifier[0] != WEB_MONITOR_DOMAIN or not str(identifier[1]).isalnum():
+                continue
+            serial = str(identifier[1])
+            if INVERTER_COLUMNS <= recorder_source.discover_entities(sensors, serial).keys():
+                found[serial] = device.model or ""
+    return [{"serial": serial, "model": found[serial]} for serial in sorted(found)]
 
 
 def battery_bank(hass: HomeAssistant, serial: str) -> dict[str, float | None] | None:

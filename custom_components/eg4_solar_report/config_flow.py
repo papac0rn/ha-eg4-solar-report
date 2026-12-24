@@ -51,6 +51,7 @@ from .const import (
     CONF_PV_MAX_V,
     CONF_SERVER,
     CONF_SERVICE_CHARGE,
+    CONF_SHARED_BATTERY,
     CONF_SYSTEM_TYPE,
     CONF_USERNAME,
     CONF_UTILITY_NAME,
@@ -68,7 +69,9 @@ from .const import (
     DEFAULT_WEEKLY_TIME,
     DOMAIN,
     EMPTY_PROFILE,
+    MODEL_ALIASES,
     DATA_SOURCE_EXPORT,
+    DATA_SOURCE_RECORDER,
     DATA_SOURCES,
     OPT_DATA_SOURCE,
     OPT_KNOWN_ISSUES,
@@ -125,11 +128,11 @@ def _is_number(value: str) -> bool:
 
 
 def _guess_system_type(model: str) -> str:
-    compact = model.replace(" ", "").lower()
+    compact = model.replace(" ", "").replace("-", "").lower()
     for stype in SYSTEM_TYPES[:-1]:
         if stype.lower() in compact:
             return stype
-    return "Other"
+    return next((stype for alias, stype in MODEL_ALIASES.items() if alias in compact), "Other")
 
 
 class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -143,8 +146,22 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
         self._battery: dict[str, Any] | None = None
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None):
-        """Step 1: the Monitor Center account."""
+        """Step 1: use the inverters EG4 Web Monitor already has, or sign in to the Monitor Center."""
+        if ha_eg4.inverters(self.hass):
+            return self.async_show_menu(step_id="user", menu_options=["web_monitor", "manual"])
         return await self.async_step_manual(user_input)
+
+    async def async_step_web_monitor(self, user_input: dict[str, Any] | None = None):
+        """No EG4 login: the inverters come from EG4 Web Monitor and reports from Home Assistant history."""
+        used = {s for entry in self._async_current_entries() for s in entry.data.get(CONF_INVERTERS, [])}
+        self._inverters = [i for i in ha_eg4.inverters(self.hass) if i["serial"] not in used]
+        if not self._inverters:
+            return self.async_abort(reason="already_configured")
+        plant_id = f"web_monitor_{self._inverters[0]['serial']}"
+        await self.async_set_unique_id(plant_id)
+        self._abort_if_unique_id_configured()
+        self._data.update({CONF_PLANT_ID: plant_id, CONF_PLANT_NAME: "EG4 system"})
+        return await self.async_step_system()
 
     async def _async_try_account(self, account: dict[str, Any]) -> str | None:
         """Sign in and list stations; returns an error key, or None when it worked."""
@@ -251,9 +268,11 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
             self._data.update(user_input)
             serial = self._data[CONF_INVERTERS][0]
             # The EG4 Web Monitor integration's battery-bank sensors first, then the Monitor Center BMS
-            self._battery = ha_eg4.battery_bank(self.hass, serial) or await self._client.async_get_battery(serial) or {}
-            if self._battery.get("kwh") and self._battery.get("packs"):
-                # Found it, so don't ask. The per-pack limit is learned from the log; all of it is editable in Configure.
+            self._battery = ha_eg4.battery_bank(self.hass, serial) or (
+                await self._client.async_get_battery(serial) if self._client else None
+            ) or {}
+            if self._battery.get("kwh") and self._battery.get("packs") and len(self._data[CONF_INVERTERS]) == 1:
+                # Found it, so don't ask (with several inverters, the total is worth a look). The per-pack limit is learned from the log; all of it is editable in Configure.
                 self._data.update({
                     CONF_BATTERY_KWH: self._battery["kwh"],
                     CONF_PACK_COUNT: self._battery["packs"],
@@ -287,6 +306,7 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
                     ),
                     vol.Required(CONF_PARALLEL_COUNT, default=len(serials)): _number(1, 10, 1),
                     vol.Required(CONF_GRIDBOSS, default=False): BooleanSelector(),
+                    **({vol.Required(CONF_SHARED_BATTERY, default=True): BooleanSelector()} if len(serials) > 1 else {}),
                 }
             ),
             errors=errors,
@@ -334,11 +354,14 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self.async_step_grid()
 
         profile = SYSTEM_PROFILES.get(self._data.get(CONF_SYSTEM_TYPE), EMPTY_PROFILE)
+        # One name per limit, or the prefilled form would be refused
+        inputs = len(_split_csv(profile["mppt_limits_a"]))
+        suggested = ", ".join(f"Array {k + 1}" for k in range(inputs)) or DEFAULT_ARRAY_NAMES
         return self.async_show_form(
             step_id="arrays",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_ARRAY_NAMES, default=DEFAULT_ARRAY_NAMES): str,
+                    vol.Required(CONF_ARRAY_NAMES, default=suggested): str,
                     vol.Optional(
                         CONF_MPPT_LIMITS_A, description={"suggested_value": profile["mppt_limits_a"]}
                     ): str,
@@ -373,7 +396,8 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
         """Last step: where the report goes. A new dashboard, a tab on an existing one, or nowhere."""
         if user_input is not None:
             self._data[OPT_REPORT_LOCATION] = user_input[OPT_REPORT_LOCATION]
-            return self.async_create_entry(title=self._data[CONF_PLANT_NAME], data=self._data)
+            options = {} if self._data.get(CONF_USERNAME) else {OPT_DATA_SOURCE: DATA_SOURCE_RECORDER}
+            return self.async_create_entry(title=self._data[CONF_PLANT_NAME], data=self._data, options=options)
         return self.async_show_form(
             step_id="location",
             data_schema=vol.Schema({vol.Required(OPT_REPORT_LOCATION, default=TARGET_NEW): _location_selector(self.hass)}),
@@ -447,9 +471,12 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
 
         opts = self.config_entry.options
         data = self.config_entry.data
+        # Without an EG4 login there is no export to download
+        sources = DATA_SOURCES if data.get(CONF_USERNAME) else [DATA_SOURCE_RECORDER]
+        source = opts.get(OPT_DATA_SOURCE, DATA_SOURCE_EXPORT)
         schema: dict[Any, Any] = {
-            vol.Required(OPT_DATA_SOURCE, default=opts.get(OPT_DATA_SOURCE, DATA_SOURCE_EXPORT)): SelectSelector(
-                SelectSelectorConfig(options=DATA_SOURCES, translation_key="data_source", mode=SelectSelectorMode.LIST)
+            vol.Required(OPT_DATA_SOURCE, default=source if source in sources else sources[0]): SelectSelector(
+                SelectSelectorConfig(options=sources, translation_key="data_source", mode=SelectSelectorMode.LIST)
             ),
             vol.Required(OPT_WEEKLY_ENABLED, default=opts.get(OPT_WEEKLY_ENABLED, False)): BooleanSelector(),
             vol.Required(OPT_WEEKLY_DAY, default=opts.get(OPT_WEEKLY_DAY, DEFAULT_WEEKLY_DAY)): SelectSelector(
@@ -479,6 +506,9 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
         schema[vol.Required(CONF_BATTERY_KWH, default=opts.get(CONF_BATTERY_KWH, data.get(CONF_BATTERY_KWH, 0)))] = _number(0, 1000, 0.1, "kWh")
         schema[vol.Required(CONF_PACK_COUNT, default=opts.get(CONF_PACK_COUNT, data.get(CONF_PACK_COUNT, DEFAULT_PACK_COUNT)))] = _number(1, 64, 1)
         schema[vol.Required(CONF_PACK_DISCHARGE_A, default=opts.get(CONF_PACK_DISCHARGE_A, data.get(CONF_PACK_DISCHARGE_A, 0)))] = _number(0, 1000, 1, "A")
+        if len(data.get(CONF_INVERTERS, [])) > 1:
+            shared = opts.get(CONF_SHARED_BATTERY, data.get(CONF_SHARED_BATTERY, True))
+            schema[vol.Required(CONF_SHARED_BATTERY, default=shared)] = BooleanSelector()
         floor_key = (
             vol.Optional(OPT_FLOOR_ENTITY, description={"suggested_value": opts[OPT_FLOOR_ENTITY]})
             if opts.get(OPT_FLOOR_ENTITY)

@@ -18,17 +18,16 @@ Key = tuple[str, date, date]
 
 
 class RequestGuard:
-    """Remembers the last download, and when EG4 may be asked again after a refusal."""
+    """Remembers the latest downloads, and when EG4 may be asked again after a refusal."""
 
     def __init__(self) -> None:
         self.retry_at: datetime | None = None
         self.refusals = 0
-        self._last: tuple[Key, datetime, bytes] | None = None
+        self._recent: dict[Key, tuple[datetime, bytes]] = {}
 
     def reusable(self, key: Key, now: datetime) -> bytes | None:
-        if self._last and self._last[0] == key and timedelta(0) <= now - self._last[1] < REUSE_FOR:
-            return self._last[2]
-        return None
+        self._recent = {k: v for k, v in self._recent.items() if timedelta(0) <= now - v[0] < REUSE_FOR}
+        return self._recent[key][1] if key in self._recent else None
 
     def waiting_until(self, now: datetime) -> datetime | None:
         return self.retry_at if self.retry_at and now < self.retry_at else None
@@ -42,7 +41,7 @@ class RequestGuard:
 
     def answered(self, key: Key, now: datetime, content: bytes) -> None:
         self.retry_at, self.refusals = None, 0
-        self._last = (key, now, content)
+        self._recent[key] = (now, content)
 
     def as_dict(self) -> dict[str, Any]:
         """What has to survive a restart, so restarting doesn't skip a pause."""
