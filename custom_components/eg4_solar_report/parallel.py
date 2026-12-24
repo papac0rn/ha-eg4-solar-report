@@ -23,6 +23,10 @@ HIGHEST = ("tinner", "tradiator1", "tradiator2", "tradiator3", "MaxCellTemp", "M
 LOWEST = ("MinCellTemp", "MinCellVoltage", "SOH")
 AVERAGE = ("SOC(%)", "vBat(V)")
 LIMITS = ("maxChgCurr", "maxDischgCurr")
+PER_BANK = (*AVERAGE, *LIMITS)
+MAX_TOLERANCE_S = 600
+# An inverter whose log ends this long before the others on a day has energy missing
+SHORT_DAY_MIN = 60
 # Same wires, so one inverter's reading stands for all
 SAME = ("vacr", "fac", "epsVoltL1N", "epsVoltL2N")
 # These look at the whole house, so they run on the totals
@@ -39,30 +43,38 @@ def _group_names(labels: Sequence[str]) -> list[str]:
     return [*labels[: SOLAR_GROUPS - 1], f"Inverters {SOLAR_GROUPS}–{len(labels)}"]
 
 
-def _nearest(log: Log, t: datetime, tolerance_s: float) -> int | None:
+def _nearest(times: Sequence[datetime], t: datetime, tolerance_s: float) -> int | None:
     """The sample closest to a time, on the same day (the day counters restart at midnight)."""
-    j = bisect_left(log.t, t)
-    near = [i for i in (j - 1, j) if 0 <= i < len(log) and log.t[i].date() == t.date()
-            and abs((log.t[i] - t).total_seconds()) <= tolerance_s]
-    return min(near, key=lambda i: abs((log.t[i] - t).total_seconds()), default=None)
+    j = bisect_left(times, t)
+    near = [i for i in (j - 1, j) if 0 <= i < len(times) and times[i].date() == t.date()
+            and abs((times[i] - t).total_seconds()) <= tolerance_s]
+    return min(near, key=lambda i: abs((times[i] - t).total_seconds()), default=None)
+
+
+def _clock(logs: Sequence[Log], tolerance_s: float) -> list[datetime]:
+    """The times of the longest log, plus those of the others wherever it has nothing."""
+    times = list(max(logs, key=len).t)
+    for log in logs:
+        times = sorted([*times, *(t for t in log.t if _nearest(times, t, tolerance_s) is None)])
+    return times
 
 
 def combine_rows(logs: Sequence[Log], shared_battery: bool, off_grid: bool = False) -> list[dict[str, Any]]:
-    """House totals on the clock of the inverter with the most samples.
+    """House totals on one clock, for every time at least one inverter has a sample.
 
     Power is left out where an inverter has no sample, because a sum without it would look like a real drop.
     Daily energy keeps that inverter's last count for the day instead.
     """
-    reference = max(logs, key=len)
-    tolerance = 90 * max(log.interval for log in logs)
+    # One and a half sample intervals, but a sparse log must not lend its old samples to the others
+    tolerance = min(90 * max(log.interval for log in logs), MAX_TOLERANCE_S)
     counts: list[dict[str, float]] = [{} for _ in logs]
     lifetime: list[float | None] = [None for _ in logs]
     day: date | None = None
     out: list[dict[str, Any]] = []
-    for n, t in enumerate(reference.t):
+    for t in _clock(logs, tolerance):
         if t.date() != day:
             day, counts = t.date(), [{} for _ in logs]
-        at = [n if log is reference else _nearest(log, t, tolerance) for log in logs]
+        at = [_nearest(log.t, t, tolerance) for log in logs]
         present = [(log, i) for log, i in zip(logs, at) if i is not None]
         row: dict[str, Any] = {"_t": t, "Time": t.strftime("%Y-%m-%d %H:%M:%S")}
 
@@ -101,12 +113,19 @@ def combine_rows(logs: Sequence[Log], shared_battery: bool, off_grid: bool = Fal
                     row["pLoad"] = sum(have)
             elif {"pinv", "pToUser", "pToGrid"} <= row.keys():
                 # From the power balance: what each inverter calls its load isn't reliable in parallel
-                row["pLoad"] = max(row["pinv"] - row.get("prec", 0.0) + row["pToUser"] - row["pToGrid"], 0.0)
+                through = row["pinv"] - row.get("prec", 0.0)
+                if "prec" not in row and {"pCharge", "pDisCharge"} <= row.keys():
+                    # Without it, charging from the grid would look like house load
+                    solar = sum(row.get(p, 0.0) for p in ("ppv1", "ppv2", "ppv3"))
+                    through = solar + row["pDisCharge"] - row["pCharge"]
+                row["pLoad"] = max(through + row["pToUser"] - row["pToGrid"], 0.0)
 
         for cols, pick in ((HIGHEST, max), (LOWEST, min), (AVERAGE, lambda v: round(sum(v) / len(v), 2)),
                            (SAME, lambda v: v[0]), (LIMITS, max if shared_battery else sum)):
             for col in cols:
-                if have := values(col):
+                have = values(col)
+                # With separate banks, one bank's figure is not the system's
+                if have and (shared_battery or col not in PER_BANK or len(have) == len(logs)):
                     row[col] = pick(have)
         states = [str(log.rows[i].get("Status", "")) for log, i in present]
         row["Status"] = next((s for s in states if "off" in s.lower() and "grid" in s.lower()), states[0])
@@ -123,7 +142,11 @@ def combine_rows(logs: Sequence[Log], shared_battery: bool, off_grid: bool = Fal
 def _merge(rid: str, found: Sequence[tuple[str, Check]], shared_battery: bool) -> Check:
     """One line per check: the worst inverter decides, and each one that stands out is named."""
     worst = max((x for _label, x in found), key=lambda x: SEVERITY_ORDER[x.severity])
-    if worst.severity == "no_data" or rid.startswith("grid_") or (rid.startswith("battery_") and shared_battery):
+    if worst.severity == "no_data":
+        return worst
+    # The same grid and the same bank need no names, unless the inverters don't agree
+    agree = len({x.severity for _label, x in found if x.severity != "no_data"}) == 1
+    if agree and (rid.startswith("grid_") or (rid.startswith("battery_") and shared_battery)):
         return worst
     if len({(x.severity, x.result) for _label, x in found}) == 1 and worst.severity == "ok":
         return worst
@@ -168,6 +191,16 @@ def _short_days(ctxs: Sequence[Ctx], labels: Sequence[str], days: Sequence[date]
             shown = ", ".join(analyzer._day(d) for d in missing)
             out.append(Check("note_inverter_missing", "watch", "", title=f"{label} has no data for {shown}",
                              detail=f"The totals for {shown} leave out {label}, so they are too low."))
+        for d in days:
+            if d in missing:
+                continue
+            ends = c.log.t[c.day_idx[d][-1]]
+            latest = max(x.log.t[x.day_idx[d][-1]] for x in ctxs if d in x.day_idx)
+            if (latest - ends).total_seconds() / 60 > SHORT_DAY_MIN:
+                out.append(Check("note_inverter_missing", "watch", "",
+                                 title=f"{label} has no data after {analyzer._hm(ends)} on {analyzer._day(d)}",
+                                 detail=f"The totals for {analyzer._day(d)} leave out {label} after that, "
+                                        "so they are too low."))
     return out
 
 

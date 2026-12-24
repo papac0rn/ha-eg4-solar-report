@@ -221,6 +221,31 @@ def test_missing_key_sensors_stop_the_report_and_are_named():
         _rows(_day_history(), DAY, DAY - timedelta(days=1))
 
 
+def test_off_grid_models_can_do_without_grid_sensors():
+    states = [SimpleNamespace(entity_id=e, attributes={"unit_of_measurement": u}) for e, u in REAL.items()]
+    found = rs.discover_entities(states, SERIAL)
+
+    def off_grid_rows(*gone, off_grid=True):
+        history = _day_history()
+        for name in gone:
+            del history[INV + name]
+        return rs.build_rows(found, history, DAY, DAY, off_grid=off_grid)
+
+    # It can't sell, so a missing export sensor is no loss. A hybrid can, so there it still stops the report
+    assert off_grid_rows("grid_export_power")
+    with pytest.raises(analyzer.AnalyzerError, match="Grid export power"):
+        off_grid_rows("grid_export_power", off_grid=False)
+    # With a live grid, a missing import would make the house load too low
+    with pytest.raises(analyzer.AnalyzerError, match="Grid import power"):
+        off_grid_rows("grid_import_power")
+    data = off_grid_rows("grid_voltage", "grid_import_power", "grid_export_power")
+    for row in data:
+        row.pop("eToUserDay", None)
+    report = analyzer.build_report_from_rows(data, {**SETTINGS, "system_type": "12000XP"}, DAY, DAY)
+    assert any(f["title"] == "Grid import wasn't recorded" for f in report["findings"])
+    assert next(c for c in report["checks"] if c["id"] == "grid_outages")["status"] == "no_data"
+
+
 def test_report_says_when_recorder_does_not_reach_back_far_enough():
     start = DAY - timedelta(days=6)
     report = analyzer.build_report_from_rows(_rows(_day_history(), start), SETTINGS, start, DAY)

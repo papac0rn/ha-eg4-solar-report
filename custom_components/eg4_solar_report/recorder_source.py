@@ -105,6 +105,8 @@ INTEGRATE_FROM = {"ePv1Day": "ppv1", "ePv2Day": "ppv2", "ePv3Day": "ppv3", "eInv
 # Without these a report would show made-up zeros, so it stops and names what is missing
 REQUIRED_COLUMNS = {"vacr": "Grid voltage", "SOC(%)": "State of charge", "ppv1": "PV1 power", "pinv": "AC power",
                     "pToUser": "Grid import power", "pToGrid": "Grid export power"}
+# What a 12000XP or 6000XP can do without: it can't sell, and may have no utility connection at all
+OFF_GRID_OPTIONAL = frozenset({"vacr", "pToGrid"})
 INVALID_STATES = frozenset({"", "unknown", "unavailable", "none"})
 
 Point = tuple[datetime, Any]
@@ -247,6 +249,7 @@ def build_rows(
     *,
     interval_minutes: int = DEFAULT_INTERVAL_MIN,
     now: datetime | None = None,
+    off_grid: bool = False,
 ) -> list[dict[str, Any]]:
     """Turn ``{entity_id: [(local naive time, state), ...]}`` into evenly spaced rows named like the export."""
     if start > end:
@@ -266,7 +269,10 @@ def build_rows(
             f"Home Assistant has no recorded EG4 Web Monitor history for {start} to {end}. "
             "Check that Recorder keeps those days and doesn't exclude these sensors."
         )
-    if missing := [label for col, label in REQUIRED_COLUMNS.items() if col not in s]:
+    optional = set(OFF_GRID_OPTIONAL) if off_grid else set()
+    if off_grid and not ("vacr" in s and any((v or 0) > 0 for v in s["vacr"].v)):
+        optional.add("pToUser")
+    if missing := [label for col, label in REQUIRED_COLUMNS.items() if col not in s and col not in optional]:
         raise AnalyzerError(
             f"Home Assistant has no recorded history for: {', '.join(missing)}. Enable these EG4 Web Monitor sensors "
             "and keep them in Recorder, or switch Data source back to Monitor Center export."
@@ -334,7 +340,9 @@ def build_rows(
     return rows
 
 
-async def async_fetch_rows(hass: Any, serial: str, start: date, end: date) -> list[dict[str, Any]]:
+async def async_fetch_rows(
+    hass: Any, serial: str, start: date, end: date, off_grid: bool = False
+) -> list[dict[str, Any]]:
     """Read the inverter's sensor history from Recorder and build analyzer rows."""
     from homeassistant.components.recorder import get_instance
     from homeassistant.components.recorder.history import get_significant_states
@@ -366,6 +374,6 @@ async def async_fetch_rows(hass: Any, serial: str, start: date, end: date) -> li
             eid: [(st.last_updated.astimezone(tz).replace(tzinfo=None), st.state) for st in states]
             for eid, states in found.items()
         }
-        return build_rows(mappings, history, start, end, now=now.replace(tzinfo=None))
+        return build_rows(mappings, history, start, end, now=now.replace(tzinfo=None), off_grid=off_grid)
 
     return await get_instance(hass).async_add_executor_job(_load)

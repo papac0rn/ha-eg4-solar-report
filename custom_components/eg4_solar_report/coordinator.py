@@ -395,7 +395,10 @@ class ReportManager:
                     self.firmware = fw
                 if data_source == DATA_SOURCE_RECORDER:
                     # No extra EG4 requests: build rows from the history of EG4 Web Monitor's sensors
-                    members = {s: await recorder_source.async_fetch_rows(self.hass, s, start, end) for s in serials}
+                    off_grid = analyzer.is_off_grid(self.entry.data)
+                    members = {
+                        s: await recorder_source.async_fetch_rows(self.hass, s, start, end, off_grid) for s in serials
+                    }
                 else:
                     # One download per inverter. Parallel inverters share their grid settings, so those are read once
                     members = {}

@@ -266,11 +266,15 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
             errors[CONF_INVERTERS] = "pick_inverter"
         elif user_input is not None:
             self._data.update(user_input)
-            serial = self._data[CONF_INVERTERS][0]
-            # The EG4 Web Monitor integration's battery-bank sensors first, then the Monitor Center BMS
-            self._battery = ha_eg4.battery_bank(self.hass, serial) or (
-                await self._client.async_get_battery(serial) if self._client else None
-            ) or {}
+            # On one shared bank, every inverter reports the whole bank. Separate banks are added up
+            separate = self._data.get(CONF_SHARED_BATTERY) is False
+            serials = self._data[CONF_INVERTERS]
+            banks = [await self._async_find_battery(s) for s in (serials if separate else serials[:1])]
+            self._battery = {
+                key: round(sum(b[key] for b in banks), 1) if all(b.get(key) for b in banks) else None
+                for key in ("ah", "kwh", "packs")
+            }
+            self._battery["source"] = banks[0].get("source")
             if self._battery.get("kwh") and self._battery.get("packs") and len(self._data[CONF_INVERTERS]) == 1:
                 # Found it, so don't ask (with several inverters, the total is worth a look). The per-pack limit is learned from the log; all of it is editable in Configure.
                 self._data.update({
@@ -311,6 +315,12 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
             errors=errors,
         )
+
+    async def _async_find_battery(self, serial: str) -> dict[str, Any]:
+        """The EG4 Web Monitor integration's battery-bank sensors first, then the Monitor Center BMS."""
+        return ha_eg4.battery_bank(self.hass, serial) or (
+            await self._client.async_get_battery(serial) if self._client else None
+        ) or {}
 
     async def async_step_battery(self, user_input: dict[str, Any] | None = None):
         """Step 3: battery, asked only when neither the EG4 integration nor the BMS reports it."""

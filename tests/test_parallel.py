@@ -144,6 +144,49 @@ def test_both_downloads_are_reused():
     assert guard.reusable((A, DAY, DAY), now + timedelta(minutes=6)) is None
 
 
+def test_the_longest_log_missing_a_day_does_not_hide_that_day():
+    middle = DAY + timedelta(days=1)
+    longest = rows(days=3, skip=lambda t: t.date() == middle)
+    other = rows(days=3, skip=lambda t: t.date() != middle and t.minute % 15)
+    assert len(longest) > len(other)
+    report = build({A: longest, B: other}, days=3)
+    assert [d["pv"] for d in report["daily"]] == [pytest.approx(v, abs=0.3) for v in (40, 20, 40)]
+    assert any(f["title"].startswith("Inverter 1 has no data for") for f in report["findings"])
+
+
+def test_the_longest_log_stopping_early_does_not_cut_the_day_short():
+    report = build({A: rows(skip=lambda t: t.hour >= 14), B: rows(skip=lambda t: t.minute % 10)})
+    assert report["through"].startswith(f"{DAY}T23:50")
+    assert report["daily"][0]["arrays"][1] == pytest.approx(20, abs=0.3)
+    assert any(f["title"].startswith("Inverter 1 has no data after 13:55") for f in report["findings"])
+
+
+def test_a_sparse_log_does_not_lend_old_samples():
+    logs = [analyzer.Log(rows()), analyzer.Log(rows(skip=lambda t: t.minute != 0))]
+    summed = {r["_t"].minute for r in parallel.combine_rows(logs, True) if "pinv" in r}
+    assert summed == {0, 5, 10, 50, 55}
+
+
+def test_an_outage_on_one_inverter_is_named():
+    data = rows()
+    for row in data[100:110]:
+        row.update({"vacr": 0, "fac": 0, "Status": "Battery Grid off"})
+    report = build({A: rows(), B: data})
+    assert any(f["title"].startswith("Inverter 2: 1 grid outage") for f in report["findings"])
+    both = build({A: data, B: [dict(r) for r in data]})
+    assert any(f["title"].startswith("1 grid outage") for f in both["findings"])
+
+
+@pytest.mark.parametrize("has_rectifier", [True, False])
+def test_charging_from_the_grid_is_not_house_load(has_rectifier):
+    data = rows(pinv=0, ppv1=0, ppv2=0, pToUser=3000, pCharge=2000, prec=2000)
+    if not has_rectifier:
+        for row in data:
+            del row["prec"]
+    combined = parallel.combine_rows([analyzer.Log(data), analyzer.Log(data)], True)
+    assert {r["pLoad"] for r in combined} == {2000}
+
+
 # Setup from EG4 Web Monitor
 
 
@@ -206,7 +249,8 @@ def test_a_report_without_a_login_never_asks_eg4(monkeypatch):
     coordinator = _import("eg4sr.coordinator")
     asked = []
 
-    async def fetch(_hass, serial, _start, _end):
+    async def fetch(_hass, serial, _start, _end, off_grid):
+        assert off_grid is True
         asked.append(serial)
         return rows()
 
@@ -222,7 +266,7 @@ def test_a_report_without_a_login_never_asks_eg4(monkeypatch):
     monkeypatch.setattr(coordinator, "Store", lambda *_a: None)
     monkeypatch.setattr(coordinator, "async_create_clientsession", lambda _h: pytest.fail("no EG4 session is needed"))
     hass = SimpleNamespace(async_add_executor_job=run, bus=SimpleNamespace(async_fire=lambda *_a: None))
-    entry = SimpleNamespace(data={"inverters": [A, B]}, options={"data_source": "export"}, entry_id="x")
+    entry = SimpleNamespace(data={"inverters": [A, B], "system_type": "12000XP"}, options={"data_source": "export"}, entry_id="x")
     manager = coordinator.ReportManager(hass, entry)
     assert manager.client is None
     manager._settings = lambda: dict(SETTINGS)
@@ -230,3 +274,17 @@ def test_a_report_without_a_login_never_asks_eg4(monkeypatch):
     asyncio.run(manager.async_generate(period="Today", end_date=DAY))
     assert manager.error is None
     assert asked == [A, B] and manager.report["inverters"] == 2 and manager.report["data_source"] == "recorder"
+
+
+@pytest.mark.parametrize(("shared", "kwh", "packs"), [(True, 60.0, 4), (False, 90.0, 6)])
+def test_setup_adds_up_separate_batteries(monkeypatch, shared, kwh, packs):
+    ha_eg4, flow_mod = _import("eg4sr.ha_eg4"), _import("eg4sr.config_flow")
+    banks = {A: {"ah": 1172.0, "packs": 4, "kwh": 60.0, "source": "x"}, B: {"ah": 586.0, "packs": 2, "kwh": 30.0, "source": "x"}}
+    monkeypatch.setattr(ha_eg4, "battery_bank", lambda _h, serial: banks[serial])
+    flow = flow_mod.Eg4SolarReportConfigFlow()
+    flow.hass = None
+    flow.async_show_form = lambda **kw: kw
+    form = asyncio.run(flow.async_step_system({"inverters": [A, B], "system_type": "Other", "shared_battery": shared}))
+    assert form["step_id"] == "battery"
+    values = {str(k): k.default() for k in form["data_schema"].schema}
+    assert values["battery_kwh"] == kwh and values["pack_count"] == packs

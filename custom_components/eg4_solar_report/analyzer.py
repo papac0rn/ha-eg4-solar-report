@@ -1618,6 +1618,10 @@ RULES: list[Callable[[Ctx], Check]] = [
 
 def _notes(c: Ctx) -> list[Check]:
     log, notes = c.log, []
+    if is_off_grid(c.settings) and not log.no_grid and not _vals(log.f("pToUser")):
+        notes.append(Check("note_no_import", "info", "", title="Grid import wasn't recorded",
+                           detail="House load and import leave out anything bought from the grid. Normal if this system "
+                                  "has no utility connection."))
     load = log.kw("pLoad")
     nightly = []
     for d in c.days:
