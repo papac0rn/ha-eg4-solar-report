@@ -61,6 +61,18 @@ Step-by-step pictures and answers to common problems are in the **[wiki](https:/
 Good: keep it. The two work together. This one reads your battery size, pack count and SOC floor straight from that
 integration's sensors, and both use the same `pylxpweb` library at compatible versions.
 
+**Reports without the EG4 cloud (beta).** Under **Configure → Data source** you can pick **Home Assistant Recorder**.
+Reports are then built from the EG4 Web Monitor sensor history already in your Home Assistant, with no EG4 cloud calls.
+Good to know:
+
+- It can only go back as far as Home Assistant keeps history (10 days unless you changed it).
+- Energy per array is worked out from each array's power, then matched to the inverter's own daily total.
+- Battery cell spread is the widest one inside a single pack, so it can read lower than the export.
+- The energy counter cross-check shows "No data", because those counters aren't in the sensors.
+- The grid trip voltage is the last one read from your inverter, or 264 V if it was never read. You can set it yourself.
+- Tested against the export on a FlexBOSS21. If a key sensor is missing on yours, the report stops and names it. Please
+  open an issue if that happens.
+
 ## The 22 checks
 
 Each check is rated **OK**, **Info** (worth knowing), **Watch** (keep an eye on it) or **Act** (needs attention).

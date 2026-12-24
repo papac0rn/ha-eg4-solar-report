@@ -39,6 +39,8 @@ class Eg4MonitorClient:
     ) -> None:
         # Stray spaces from copy-paste are a common cause of a rejected login
         self._client = LuxpowerClient(username.strip(), password, base_url=base_url, session=session)
+        # False when part of the last grid-protection read failed
+        self.last_read_complete = True
 
     async def async_login(self) -> None:
         try:
@@ -119,6 +121,7 @@ class Eg4MonitorClient:
         from .gridprot import KEYS, READ_RANGES
 
         found: dict[str, Any] = {}
+        self.last_read_complete = True
         for start, count in (ranges or READ_RANGES):
             try:
                 resp = await self._client.api.control.read_parameters(serial, start, count)
@@ -126,6 +129,7 @@ class Eg4MonitorClient:
                 raise Eg4AuthError(str(err)) from err
             except (LuxpowerError, aiohttp.ClientError, TimeoutError, ValueError) as err:
                 _LOGGER.debug("Grid-protection read %s+%s failed: %s", start, count, err)
+                self.last_read_complete = False
                 continue
             params = getattr(resp, "parameters", None) or {}
             found.update({k: v for k, v in params.items() if k in KEYS})

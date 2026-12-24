@@ -29,7 +29,6 @@ TO_REDACT = {
     CONF_USERNAME,
     CONF_UTILITY_NAME,
 }
-ISSUE_KEYS_TO_REDACT = TO_REDACT
 
 
 async def async_get_config_entry_diagnostics(

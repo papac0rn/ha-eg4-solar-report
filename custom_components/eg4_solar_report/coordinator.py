@@ -119,6 +119,7 @@ class ReportManager:
         if cb in self._listeners:
             self._listeners.remove(cb)
 
+    @callback
     def _notify_listeners(self) -> None:
         for cb in list(self._listeners):
             cb()
@@ -308,8 +309,10 @@ class ReportManager:
                 _LOGGER.debug("Grid-protection read failed: %s", err)
                 return
             if raw:
-                self.grid_protection_raw = raw
-                self.grid_protection_updated = now
+                self.grid_protection_raw = {**self.grid_protection_raw, **raw}
+                # Only a complete read is worth keeping for 30 days; otherwise try again on the next report
+                if self.client.last_read_complete:
+                    self.grid_protection_updated = now
             return
         # Static grid limits are cached; only refresh the 1 SOC block if HA entities don't already supply live cut-offs
         has_live_floor = bool(self.entry.options.get(OPT_FLOOR_ENTITY)) or ha_eg4.soc_floor(self.hass, serial) is not None

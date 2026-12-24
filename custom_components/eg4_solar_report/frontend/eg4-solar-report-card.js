@@ -86,7 +86,7 @@ footer{color:var(--faint);font-size:11.5px;border-top:1px solid var(--rule);padd
 `;
 
 const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const SEV = { ok: "OK", info: "Info", watch: "Watch", act: "Act" };
+const SEV = { ok: "OK", info: "Info", watch: "Watch", act: "Act", no_data: "No data" };
 const CHARTS = ["harvest", "energy", "pv_ac", "grid_voltage", "soc", "cell_voltage", "temperatures"];
 
 class Eg4SolarReportCard extends HTMLElement {

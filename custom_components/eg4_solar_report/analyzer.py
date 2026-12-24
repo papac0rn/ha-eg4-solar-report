@@ -187,7 +187,7 @@ class Log:
         return len(self.rows)
 
     def has(self, col: str) -> bool:
-        return bool(self.rows) and col in self.rows[0]
+        return any(col in r for r in self.rows)
 
     def f(self, col: str) -> list[float | None]:
         if col not in self._cache:
@@ -383,7 +383,8 @@ def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ct
     vacr, freq = log.f("vacr"), log.f("fac")
     status = [s.lower() for s in log.text("Status")]
     ctx.grid_ok = [
-        v is not None and v > 0.75 * ctx.nominal_v and (f is None or f > 0.9 * ctx.nominal_f)
+        # A missing voltage reading is not evidence of an outage
+        (v is None or v > 0.75 * ctx.nominal_v) and (f is None or f > 0.9 * ctx.nominal_f)
         and not ("off" in s and "grid" in s)
         for v, f, s in zip(vacr, freq, status)
     ]
@@ -1363,6 +1364,12 @@ def rule_arrays_open_string(c: Ctx) -> Check:
 def rule_data_gaps(c: Ctx) -> Check:
     log = c.log
     gaps = [(i, d) for i, d in enumerate(log.diffs) if d > 3 * log.interval]
+    late = (c.days[0] - c.start).days
+    if late > 0 and not gaps:
+        return Check("data_gaps", "info", f"Log starts {_day(c.days[0])}", title="Part of the period isn't logged",
+                     detail=f"The report covers {_day(c.start)} to {_day(c.end)}, but the first sample is on "
+                            f"{_day(c.days[0])}. Totals only count the days that were logged.",
+                     action="For a full period, keep more history or pick a later end date.")
     if not gaps:
         return Check("data_gaps", "ok", f"No gaps; samples every {log.interval:.0f} min")
     total = sum(d for _i, d in gaps)
@@ -1392,11 +1399,14 @@ def rule_data_counter_crosscheck(c: Ctx) -> Check:
     for k in range(1, len(c.array_names) + 1):
         v = log.f(f"ePv{k}Day")[0]
         first += v or 0
-    life = 0.0
+    life, logged = 0.0, False
     for k in range(1, len(c.array_names) + 1):
         vals = _vals(log.f(f"ePv{k}All"))
+        logged = logged or bool(vals)
         if len(vals) >= 2:
             life += vals[-1] - vals[0]
+    if logged and life <= 0:
+        return Check("data_counter_crosscheck", "ok", "No PV energy yet to compare")
     if life <= 0:
         return Check("data_counter_crosscheck", "no_data", "No data (PV lifetime counters not logged)")
     day_energy = day_sum - first
@@ -1810,7 +1820,8 @@ def _summary(c: Ctx, checks: Sequence[Check], verdict: str) -> tuple[str, str]:
     faults = next(x for x in checks if x.id == "inverter_faults")
     span = "week" if len(c.days) >= 6 else "day" if len(c.days) == 1 else "stretch"
     lead = {"healthy": "Good", "watch": "Mostly good", "act": "Needs attention this"}[verdict]
-    first = (f"{lead} {span}. {pv:.0f} kWh harvested"
+    pv_logged = any(_vals(c.log.f(f"ePv{k}Day")) for k in (1, 2, 3))
+    first = (f"{lead} {span}. " + (f"{pv:.0f} kWh harvested" if pv_logged else "PV energy not logged")
              + (f", {(1 - imp / load) * 100:.1f} % self-supplied" if load else "")
              + (", zero faults." if faults.severity == "ok" else ("" if faults.severity == "no_data" else ", with inverter faults.")))
     worst = sorted((x for x in checks if x.severity in ("act", "watch")),
