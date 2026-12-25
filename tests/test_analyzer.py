@@ -391,7 +391,8 @@ def test_failed_read_falls_back_to_assumed():
 
 
 def test_report_carries_effective_thresholds(day_report):
-    assert day_report["thresholds"] == {"hv_watch": 260.0, "hv_act": 264.0, "trip_source": "assumed", "trip_seconds": None}
+    assert day_report["thresholds"] == {"hv_watch": 260.0, "hv_act": 264.0, "trip_source": "assumed", "trip_seconds": None,
+                                        "output_ceiling_kw": SETTINGS["output_ceiling_kw"]}
 
 
 def test_no_write_path_in_the_read_code():
@@ -789,3 +790,29 @@ def test_a_day_counter_that_resets_late_does_not_bring_yesterday_along():
     # Later in the day a dip is a bad reading, not a reset
     times = [datetime(2026, 9, 26, h) for h in (0, 5, 12, 13, 14)]
     assert analyzer._day_total([0, 4, 9, 0, 8], times) == 9
+
+
+@pytest.mark.parametrize("carried", [None, 3.0, 10.0, 25.0])
+def test_a_late_reset_is_not_a_counter_mismatch(carried):
+    parallel_tests = importlib.import_module("test_parallel")
+    rows = parallel_tests.rows()
+    for r in rows:
+        r["ePv1All"], r["ePv2All"] = 1000 + r["ePv1Day"], 500 + r["ePv2Day"]
+    if carried is not None:
+        rows[0]["ePv1Day"] = rows[1]["ePv1Day"] = carried
+    report = analyzer.build_report_from_rows(rows, parallel_tests.SETTINGS, parallel_tests.DAY, parallel_tests.DAY)
+    assert next(c for c in report["checks"] if c["id"] == "data_counter_crosscheck")["status"] == "ok"
+
+
+def test_house_load_is_never_negative():
+    parallel_tests = importlib.import_module("test_parallel")
+    rows = parallel_tests.rows(eInvDay=0, eToUserDay=1.0, eToGridDay=1.2, eChgDay=0)
+    report = analyzer.build_report_from_rows(rows, parallel_tests.SETTINGS, parallel_tests.DAY, parallel_tests.DAY)
+    assert report["daily"][0]["load"] == report["totals"]["load"] == 0
+
+
+def test_the_battery_floor_reaches_the_sensor():
+    parallel_tests = importlib.import_module("test_parallel")
+    settings = {**parallel_tests.SETTINGS, "soc_floor": 40}
+    report = analyzer.build_report_from_rows(parallel_tests.rows(), settings, parallel_tests.DAY, parallel_tests.DAY)
+    assert report["soc_floor"] == 40

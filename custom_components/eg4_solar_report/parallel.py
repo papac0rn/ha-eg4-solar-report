@@ -23,6 +23,7 @@ HIGHEST = ("tinner", "tradiator1", "tradiator2", "tradiator3", "MaxCellTemp", "M
 LOWEST = ("MinCellTemp", "MinCellVoltage", "SOH")
 AVERAGE = ("SOC(%)", "vBat(V)")
 LIMITS = ("maxChgCurr", "maxDischgCurr")
+COUNTERS = (*SUM_TODAY, "ePv1Day", "ePv2Day", "ePv3Day")
 PER_BANK = (*AVERAGE, *LIMITS)
 MAX_TOLERANCE_S = 600
 # An inverter whose log ends this long before the others on a day has energy missing
@@ -59,7 +60,23 @@ def _clock(logs: Sequence[Log], tolerance_s: float) -> list[datetime]:
     return times
 
 
-def combine_rows(logs: Sequence[Log], shared_battery: bool, off_grid: bool = False) -> list[dict[str, Any]]:
+def _before_reset(log: Log) -> dict[str, set[int]]:
+    """Per day counter, the samples after midnight that still hold yesterday's count."""
+    days: dict[date, list[int]] = {}
+    for i, t in enumerate(log.t):
+        days.setdefault(t.date(), []).append(i)
+    out: dict[str, set[int]] = {}
+    for col in COUNTERS:
+        vals, old = log.f(col), set()
+        for idx in days.values():
+            old.update(idx[:analyzer.late_reset([vals[i] for i in idx], [log.t[i] for i in idx]) or 0])
+        out[col] = old
+    return out
+
+
+def combine_rows(
+    logs: Sequence[Log], shared_battery: bool, off_grid: bool = False, live_volts: float = 100.0
+) -> list[dict[str, Any]]:
     """House totals on one clock, for every time at least one inverter has a sample.
 
     Power is left out where an inverter has no sample, because a sum without it would look like a real drop.
@@ -69,6 +86,7 @@ def combine_rows(logs: Sequence[Log], shared_battery: bool, off_grid: bool = Fal
     tolerance = min(90 * max(log.interval for log in logs), MAX_TOLERANCE_S)
     counts: list[dict[str, float]] = [{} for _ in logs]
     lifetime: list[float | None] = [None for _ in logs]
+    stale = [_before_reset(log) for log in logs]
     day: date | None = None
     out: list[dict[str, Any]] = []
     for t in _clock(logs, tolerance):
@@ -84,8 +102,8 @@ def combine_rows(logs: Sequence[Log], shared_battery: bool, off_grid: bool = Fal
         for k, (log, i) in enumerate(zip(logs, at)):
             if i is None:
                 continue
-            for col in (*SUM_TODAY, "ePv1Day", "ePv2Day", "ePv3Day"):
-                if (v := log.f(col)[i]) is not None:
+            for col in COUNTERS:
+                if (v := log.f(col)[i]) is not None and i not in stale[k][col]:
                     counts[k][col] = max(v, counts[k].get(col, 0.0))
             if (v := log.f("eChgAll")[i]) is not None:
                 lifetime[k] = v
@@ -127,6 +145,10 @@ def combine_rows(logs: Sequence[Log], shared_battery: bool, off_grid: bool = Fal
                 # With separate banks, one bank's figure is not the system's
                 if have and (shared_battery or col not in PER_BANK or len(have) == len(logs)):
                     row[col] = pick(have)
+        # With grid on every inverter, the highest reading counts. Otherwise the first one decides, as before
+        volts = values("vacr")
+        if volts and min(volts) > live_volts:
+            row["vacr"] = max(volts)
         states = [str(log.rows[i].get("Status", "")) for log, i in present]
         row["Status"] = next((s for s in states if "off" in s.lower() and "grid" in s.lower()), states[0])
         for col in ("warningCode", "faultCode"):
@@ -179,11 +201,34 @@ def _member_settings(settings: Mapping[str, Any], k: int, count: int, shared_bat
     out = {**settings, "code_history": own}
     inputs = settings.get("pv_inputs") or []
     if k < len(inputs):
-        out.update(inputs[k])
+        out.update({key: inputs[k][key] for key in ("array_names", "strings_per_input", "mppt_limits_a") if key in inputs[k]})
     if not shared_battery:
-        out["battery_kwh"] = (settings.get("battery_kwh") or 0) / count or None
-        out["pack_count"] = int(settings.get("pack_count") or 0) // count
+        packs = [i.get("pack_count") or 0 for i in inputs] if len(inputs) == count else []
+        total = int(settings.get("pack_count") or 0)
+        if packs and all(packs):
+            share = packs[k] / sum(packs)
+        else:
+            # An uneven total can't be shared out; without a count, the log's own highest limit is the yardstick
+            packs, share = [0 if total % count else total // count] * count, 1 / count
+        out["pack_count"] = packs[k]
+        out["battery_kwh"] = (settings.get("battery_kwh") or 0) * share or None
     return out
+
+
+def _alarm_rows(house: Ctx, ctxs: Sequence[Ctx], labels: Sequence[str], checks: Sequence[Check],
+                by_member: Sequence[Sequence[Check]], occ: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The alarm table. A row an inverter stands out on shows that inverter's own count and times, so they fit its colour."""
+    rows = analyzer.alarms(house, checks, occ)
+    own = [analyzer.alarms(c, m, occ) for c, m in zip(ctxs, by_member)]
+    # Codes and BMS alarms (the first three) are already added up
+    for n in range(3, len(rows)):
+        kind = rows[n]["alarm"].split(" (")[0]
+        # An inverter without a known pack count has no pack row
+        member = [(label, r) for label, table in zip(labels, own) for r in table if r["alarm"].split(" (")[0] == kind]
+        if len({(r["verdict"], r["count"]) for _label, r in member}) > 1:
+            label, worst = max(member, key=lambda x: (SEVERITY_ORDER[x[1]["verdict"]], x[1]["count"]))
+            rows[n] = {**worst, "alarm": f"{label}: {worst['alarm']}"}
+    return rows
 
 
 def _short_days(ctxs: Sequence[Ctx], labels: Sequence[str], days: Sequence[date]) -> list[Check]:
@@ -225,7 +270,7 @@ def build_report(
     ctxs = [analyzer._build_ctx(log, _member_settings(settings, k, len(logs), shared), start, end)
             for k, log in enumerate(logs)]
     ceiling = settings.get("output_ceiling_kw")
-    combined = Log(combine_rows(logs, shared, off_grid))
+    combined = Log(combine_rows(logs, shared, off_grid, analyzer.live_grid_volts(settings)))
     combined.no_grid = all(log.no_grid for log in logs)
     house = analyzer._build_ctx(
         combined,
@@ -240,6 +285,11 @@ def build_report(
     for n, first in enumerate(by_member[0]):
         rule = HOUSE_CHECKS.get(first.id)
         checks.append(rule(house) if rule else _merge(first.id, [(l, m[n]) for l, m in zip(labels, by_member)], shared))
+
+    # Before the alarm table, which takes its colours from these
+    known = analyzer.known_issue_ids(settings)
+    for found in (checks, *by_member):
+        analyzer.apply_known_issues(found, known)
 
     occ: dict[str, list[dict[str, Any]]] = {"fault": [], "warning": [], "bms": []}
     for k, (label, c) in enumerate(zip(labels, ctxs)):
@@ -277,7 +327,7 @@ def build_report(
                               + ("They are treated as sharing one battery bank." if shared
                                  else "Each is treated as having its own battery bank.")))
     report = analyzer.assemble(house, checks, occ, _short_days(ctxs, labels, house.days) + notes,
-                               temps=temps, mppt=mppt)
+                               temps=temps, mppt=mppt, alarm_rows=_alarm_rows(house, ctxs, labels, checks, by_member, occ))
     report["inverters"] = len(logs)
     report["summary"] = f"{len(logs)} inverters together. {report['summary']}"
     return report

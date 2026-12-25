@@ -15,14 +15,15 @@ TWO = {"inverters": ["1111111111", "2222222222"], "array_names": "South,West"}
 
 
 def test_older_setup_uses_its_names_for_every_inverter():
-    same = {"array_names": ["South", "West"], "strings_per_input": []}
-    assert const.pv_inputs_for(TWO) == [same, same]
-    assert const.pv_inputs_for({}) == [{"array_names": [], "strings_per_input": []}]
+    same = {"array_names": ["South", "West"], "strings_per_input": [], "mppt_limits_a": [26, 15], "pack_count": None}
+    assert const.pv_inputs_for({**TWO, "mppt_limits_a": "26,15"}) == [same, same]
+    assert const.pv_inputs_for({}) == [{"array_names": [], "strings_per_input": [], "mppt_limits_a": [], "pack_count": None}]
 
 
 def test_configure_wins_over_setup():
     setup = {**TWO, "pv_inputs": [{"array_names": ["A", "B"], "strings_per_input": [1, 2]}]}
-    assert const.pv_inputs_for(setup)[0] == {"array_names": ["A", "B"], "strings_per_input": [1, 2]}
+    first = const.pv_inputs_for(setup)[0]
+    assert (first["array_names"], first["strings_per_input"]) == (["A", "B"], [1, 2])
     assert const.pv_inputs_for(setup)[1]["array_names"] == ["South", "West"]
     opts = {"pv_inputs": [{"array_names": ["C"], "strings_per_input": [2]}] * 2}
     assert [i["array_names"] for i in const.pv_inputs_for(setup, opts)] == [["C"], ["C"]]
@@ -84,11 +85,19 @@ def test_notify_list(flow_mod):
 def test_input_errors(flow_mod):
     read = flow_mod._read_inputs
     assert read({"array_names": "A, B", "strings_per_input": "2, 1"}) == (
-        {"array_names": ["A", "B"], "strings_per_input": [2, 1]}, {})
+        {"array_names": ["A", "B"], "strings_per_input": [2, 1], "mppt_limits_a": []}, {})
     assert read({"array_names": "A, B"})[1] == {}
     for bad in ("2", "2,x", "2,0", "2,1.5"):
         assert read({"array_names": "A, B", "strings_per_input": bad})[1] == {"strings_per_input": "bad_strings"}
     assert read({"array_names": " ,"})[1] == {"array_names": "no_arrays"}
+    assert read({"array_names": "A, B, C, D"})[1] == {"array_names": "too_many_arrays"}
+    assert read({"array_names": "A, B", "mppt_limits_a": "26, 0"})[0]["mppt_limits_a"] == [26, 0]
+    for bad in ("26", "26, -1", "26, nan", "26, inf", "26, x"):
+        assert read({"array_names": "A, B", "mppt_limits_a": bad})[1] == {"mppt_limits_a": "bad_mppt_limits"}
+
+
+def _suggested(page):
+    return {str(k): k.description["suggested_value"] for k in page["data_schema"].schema if k.description}
 
 
 def test_setup_asks_once_per_inverter(flow_mod):
@@ -103,12 +112,18 @@ def test_setup_asks_once_per_inverter(flow_mod):
     again = run(flow.async_step_arrays({**typed, "strings_per_input": "2", "pv_max_v": 450}))
     assert again["errors"] == {"strings_per_input": "bad_strings"}
     assert again["data_schema"]({})["pv_max_v"] == 450  # a mistake doesn't undo the other fields
+    emptied = {k: v for k, v in typed.items() if k != "mppt_limits_a"}
+    again = run(flow.async_step_arrays({**emptied, "strings_per_input": "2"}))
+    assert _suggested(again)["mppt_limits_a"] == ""  # nor bring back a field the user emptied
     second = run(flow.async_step_arrays(typed))
     assert second["step_id"] == "arrays_next" and "2222" in second["description_placeholders"]["inverter"]
-    assert run(flow.async_step_arrays_next({"array_names": ""}))["step_id"] == "arrays_next"
-    assert run(flow.async_step_arrays_next({"array_names": "Barn, Shed"}))["step_id"] == "grid"
-    assert flow._data["pv_inputs"] == [{"array_names": ["E + W", "South"], "strings_per_input": [2, 1]},
-                                       {"array_names": ["Barn", "Shed"], "strings_per_input": []}]
+    assert _suggested(second) == {"strings_per_input": "2, 1", "mppt_limits_a": "35, 35"}
+    wrong = run(flow.async_step_arrays_next({"array_names": "A, B, C, D"}))
+    assert wrong["step_id"] == "arrays_next" and _suggested(wrong) == {"strings_per_input": "", "mppt_limits_a": ""}
+    assert run(flow.async_step_arrays_next({"array_names": "Barn, Shed, Roof", "mppt_limits_a": "26, 26, 15"}))["step_id"] == "grid"
+    assert flow._data["pv_inputs"] == [
+        {"array_names": ["E + W", "South"], "strings_per_input": [2, 1], "mppt_limits_a": [35, 35]},
+        {"array_names": ["Barn", "Shed", "Roof"], "strings_per_input": [], "mppt_limits_a": [26, 26, 15]}]
     assert flow._data["array_names"] == "E + W,South" and "strings_per_input" not in flow._data
 
 
@@ -125,6 +140,22 @@ def test_configure_pages(flow_mod, monkeypatch):
     page = asyncio.run(flow.async_step_inputs({"array_names": "C, D"}))
     assert page["step_id"] == "temperatures"
     assert flow._opts["pv_inputs"][0]["strings_per_input"] == [2, 2] and flow._opts["pv_inputs"][1]["array_names"] == ["C", "D"]
+
+
+def test_configure_can_empty_optional_fields_and_asks_packs_per_bank(flow_mod, monkeypatch):
+    kept = {"outage_entity": "binary_sensor.x", "known_issues": "grid_outages", "floor_entity": "number.x"}
+    entry = NS(data={**TWO, "shared_battery": False, "pack_count": 5}, options=kept)
+    monkeypatch.setattr(flow_mod.Eg4SolarReportOptionsFlow, "config_entry", entry, raising=False)
+    monkeypatch.setattr(flow_mod.ha_eg4, "battery_bank", lambda _h, _s: None)
+    flow = flow_mod.Eg4SolarReportOptionsFlow()
+    flow.hass, flow.async_show_form = _hass(), lambda **kw: kw
+    page = asyncio.run(flow.async_step_init({"notify_service": "none", "temp_unit": "f"}))
+    assert not kept.keys() & flow._opts.keys()
+    assert page["data_schema"]({})["pack_count"] == 3
+    page = asyncio.run(flow.async_step_inputs({"array_names": "A", "pack_count": 4}))
+    assert page["data_schema"]({})["pack_count"] == 2
+    asyncio.run(flow.async_step_inputs({"array_names": "B", "pack_count": 2}))
+    assert flow._opts["pack_count"] == 6 and [i["pack_count"] for i in flow._opts["pv_inputs"]] == [4, 2]
 
 
 def test_push_uses_the_action_or_the_entity():

@@ -284,10 +284,26 @@ def test_setup_adds_up_separate_batteries(monkeypatch, shared, kwh, packs):
     flow = flow_mod.Eg4SolarReportConfigFlow()
     flow.hass = None
     flow.async_show_form = lambda **kw: kw
-    form = asyncio.run(flow.async_step_system({"inverters": [A, B], "system_type": "Other", "shared_battery": shared}))
+    ids, picked = [], [A, B] if shared else [B, A]
+
+    async def set_id(value):
+        ids.append(value)
+
+    flow.async_set_unique_id, flow._abort_if_unique_id_configured = set_id, lambda: None
+    form = asyncio.run(flow.async_step_system({"inverters": picked, "system_type": "Other", "shared_battery": shared}))
+    assert ids == [f"web_monitor_{picked[0]}"]  # named after a picked inverter, so the others stay free
     assert form["step_id"] == "battery"
     values = {str(k): k.default() for k in form["data_schema"].schema}
-    assert values["battery_kwh"] == kwh and values["pack_count"] == packs
+    assert values["battery_kwh"] == kwh
+    assert values.get("pack_count") == (packs if shared else None)
+    limits = {"pack_discharge_a": 0, "cell_v_max": 3.65}
+    page = asyncio.run(flow.async_step_battery({"battery_kwh": kwh, **limits, **({"pack_count": packs} if shared else {})}))
+    for each in (2, 4):  # B first, as it was picked first
+        shown = page["data_schema"]({})
+        assert shown.get("pack_count") == (None if shared else each)
+        send = asyncio.run
+        page = send(flow.async_step_arrays(shown) if page["step_id"] == "arrays" else flow.async_step_arrays_next(shown))
+    assert page["step_id"] == "grid" and flow._data["pack_count"] == packs
 
 
 def test_diagnostics_hold_no_part_of_a_serial():
@@ -299,3 +315,84 @@ def test_diagnostics_hold_no_part_of_a_serial():
     entry = SimpleNamespace(runtime_data=manager, data={"inverters": [A, B], "plant_id": f"web_monitor_{A}"}, options={})
     text = str(asyncio.run(diagnostics.async_get_config_entry_diagnostics(None, entry)))
     assert "1111" not in text and "2222" not in text and "'inverters': 2" in text
+
+
+def test_a_late_reset_on_one_inverter_is_not_counted_again():
+    late = rows(0.8, days=2)
+    for i in (0, 1, 288, 289):
+        late[i].update(ePv1Day=45.0, eToUserDay=30.0)
+    for shift in (0, 95):
+        clean = build({A: rows(0.8, days=2), B: rows(0.75, days=2, shift_s=shift)}, days=2)["daily"]
+        found = build({A: late, B: rows(0.75, days=2, shift_s=shift)}, days=2)["daily"]
+        for key in ("pv", "import", "load"):
+            assert [d[key] for d in found] == [pytest.approx(d[key], abs=0.11) for d in clean]
+
+
+def test_chart_ceiling_is_for_all_inverters():
+    assert build({A: rows(), B: rows()})["thresholds"]["output_ceiling_kw"] == 24
+    assert build({A: rows()})["thresholds"]["output_ceiling_kw"] == 12
+
+
+UNEVEN = {"shared_battery": False, "pack_count": 6, "pack_discharge_a": 200}
+
+
+def _bank(packs, **over):
+    return rows(maxDischgCurr=200 * packs, maxChgCurr=200 * packs, **over)
+
+
+def test_banks_of_different_size_are_not_a_missing_pack():
+    counts = [{"pack_count": 4}, {"pack_count": 2}]
+    report = build({A: _bank(4), B: _bank(2)}, **UNEVEN, pv_inputs=counts)
+    assert check(report, "battery_packs_online")["status"] == "ok"
+    missing = build({A: _bank(4), B: _bank(1)}, **UNEVEN, pv_inputs=counts)
+    assert check(missing, "battery_packs_online")["status"] == "act"
+    assert parallel._member_settings({**UNEVEN, "battery_kwh": 90, "pv_inputs": counts}, 0, 2, False)["battery_kwh"] == 60
+
+
+def test_an_uneven_pack_total_loses_no_pack():
+    five = {**UNEVEN, "pack_count": 5}
+    assert check(build({A: _bank(3), B: _bank(2)}, **five), "battery_packs_online")["status"] == "ok"
+    assert parallel._member_settings({**five, "pack_count": 4}, 1, 2, False)["pack_count"] == 2
+
+
+def _alarm(report, text):
+    return next(a for a in report["alarms"] if text in a["alarm"])
+
+
+def test_alarm_table_agrees_with_the_inverter_that_stands_out():
+    lost = rows()
+    for i in range(100, 110):
+        lost[i].update(vacr=0, fac=0, Status="Battery Off Grid")
+    for i in range(150, 170):
+        lost[i]["vacr"] = 266
+    lost_comms = rows(maxDischgCurr=0, maxChgCurr=0)
+    for members in ({A: rows(), B: lost}, {A: lost, B: rows()}):
+        name = "Inverter 2" if members[B] is lost else "Inverter 1"
+        report = build(members)
+        for text in ("Grid events", "Hours over"):
+            row = _alarm(report, text)
+            assert row["alarm"].startswith(name) and row["count"] == 1 and row["verdict"] in ("watch", "act")
+        assert report["daily"][0]["v_max"] == 266
+    row = _alarm(build({A: rows(), B: lost_comms}), "Packs")
+    assert row["alarm"].startswith("Inverter 2") and row["count"] > 0 and row["verdict"] == "act"
+    assert not any("Inverter" in a["alarm"] for a in build({A: rows(), B: rows()})["alarms"])
+
+
+def test_known_issue_is_also_calm_in_the_alarm_table():
+    report = build({A: rows(), B: rows(vacr=266)}, known_issues="grid_high_voltage")
+    assert _alarm(report, "Hours over")["verdict"] == check(report, "grid_high_voltage")["status"] == "info"
+
+
+@pytest.mark.parametrize(("seen", "total", "expected"), [
+    ({A: 4, B: 2}, 6, [4, 2]), ({A: 4, B: 2}, 7, [None, None]), ({A: 4, B: None}, 4, [None, None])])
+def test_an_older_setup_takes_the_packs_that_home_assistant_sees(monkeypatch, seen, total, expected):
+    coordinator = _import("eg4sr.coordinator")
+    monkeypatch.setattr(coordinator, "Store", lambda *_a: None)
+    monkeypatch.setattr(coordinator.ha_eg4, "battery_bank", lambda _h, s: {"packs": seen[s]} if seen[s] else None)
+    for name in ("soc_floor", "off_grid_cutoff"):
+        monkeypatch.setattr(coordinator.ha_eg4, name, lambda *_a: None)
+    data = {"inverters": [A, B], "system_type": "12000XP", "shared_battery": False, "pack_count": total, "array_names": "A,B"}
+    hass = SimpleNamespace(states=SimpleNamespace(get=lambda _e: None), config=SimpleNamespace(latitude=None, longitude=None))
+    manager = coordinator.ReportManager(hass, SimpleNamespace(data=data, options={"data_source": "recorder", "temp_unit": "f"}, entry_id="x"))
+    settings = manager._settings()
+    assert settings["pack_count"] == total and [i["pack_count"] for i in settings["pv_inputs"]] == expected

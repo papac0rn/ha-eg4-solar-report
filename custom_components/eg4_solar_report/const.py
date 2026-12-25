@@ -58,6 +58,7 @@ DEFAULT_PACK_COUNT = 4
 DEFAULT_PACK_DISCHARGE_A = 200  # BMS discharge limit per pack; 4 packs = 800 A
 DEFAULT_CELL_V_MAX = 3.65  # LiFePO4
 DEFAULT_ARRAY_NAMES = "Array 1"
+MAX_INPUTS = 3  # MPPT inputs an EG4 inverter logs
 
 # Inverter limits by system type, used to pre-fill setup. 0 or empty = unknown, so that check is skipped
 SYSTEM_PROFILES = {
@@ -135,15 +136,21 @@ def option_or_data(opts: Mapping[str, Any], data: Mapping[str, Any], key: str) -
     return opts[key] if opts.get(key) is not None else data.get(key)
 
 
-def pv_inputs_for(data, opts=None) -> list[dict[str, list]]:
-    """Input names and strings per input for each inverter. Setups made before 0.3.0-beta.3 have one list of names."""
+def pv_inputs_for(data, opts=None) -> list[dict[str, Any]]:
+    """Per inverter: input names, strings and current limits per input, and the pack count where it was asked.
+
+    Older setups have one list of names and limits, which then stands for every inverter.
+    """
     stored = (opts or {}).get(CONF_PV_INPUTS) or data.get(CONF_PV_INPUTS) or []
     names = [n.strip() for n in (data.get(CONF_ARRAY_NAMES) or "").split(",") if n.strip()]
+    limits = [float(v) for v in (data.get(CONF_MPPT_LIMITS_A) or "").split(",") if v.strip()]
     out = []
     for k in range(max(len(data.get(CONF_INVERTERS) or []), 1)):
         own = stored[k] if k < len(stored) else {}
         out.append({
-            "array_names": list(own.get(CONF_ARRAY_NAMES) or names),
-            "strings_per_input": [int(n) for n in own.get(CONF_STRINGS) or []],
+            CONF_ARRAY_NAMES: list(own.get(CONF_ARRAY_NAMES) or names),
+            CONF_STRINGS: [int(n) for n in own.get(CONF_STRINGS) or []],
+            CONF_MPPT_LIMITS_A: list(own.get(CONF_MPPT_LIMITS_A, limits)),
+            CONF_PACK_COUNT: int(own.get(CONF_PACK_COUNT) or 0) or None,
         })
     return out

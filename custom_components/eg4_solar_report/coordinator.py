@@ -24,7 +24,6 @@ from .const import (
     CONF_BATTERY_KWH,
     CONF_CELL_V_MAX,
     CONF_GRIDBOSS,
-    CONF_MPPT_LIMITS_A,
     CONF_OUTPUT_CEILING_KW,
     CONF_PACK_COUNT,
     CONF_PACK_DISCHARGE_A,
@@ -269,20 +268,25 @@ class ReportManager:
     def _settings(self) -> dict[str, Any]:
         data, opts = self.entry.data, self.entry.options
         pv_inputs = pv_inputs_for(data, opts)
-        limits = [float(v) for v in data.get(CONF_MPPT_LIMITS_A, "").split(",") if v.strip()]
+        pack_count = int(opts.get(CONF_PACK_COUNT) or data.get(CONF_PACK_COUNT, 0))
+        if not all(i[CONF_PACK_COUNT] for i in pv_inputs):
+            # Not asked yet: use what EG4 Web Monitor sees, if it adds up to the total
+            seen = [(ha_eg4.battery_bank(self.hass, s) or {}).get("packs") for s in data.get(CONF_INVERTERS, [])]
+            if len(seen) == len(pv_inputs) and all(seen) and sum(seen) == pack_count:
+                pv_inputs = [{**i, CONF_PACK_COUNT: n} for i, n in zip(pv_inputs, seen)]
         return {
             "system_type": data.get(CONF_SYSTEM_TYPE),
             "parallel_count": int(data.get(CONF_PARALLEL_COUNT, 1)),
             "gridboss": data.get(CONF_GRIDBOSS, False),
             "shared_battery": option_or_data(opts, data, CONF_SHARED_BATTERY),
             "battery_kwh": option_or_data(opts, data, CONF_BATTERY_KWH),
-            "pack_count": int(opts.get(CONF_PACK_COUNT) or data.get(CONF_PACK_COUNT, 0)),
+            "pack_count": pack_count,
             "pack_discharge_a": option_or_data(opts, data, CONF_PACK_DISCHARGE_A),
             "cell_v_max": option_or_data(opts, data, CONF_CELL_V_MAX),
             "array_names": pv_inputs[0]["array_names"],
             "strings_per_input": pv_inputs[0]["strings_per_input"],
             "pv_inputs": pv_inputs,
-            "mppt_limits_a": limits,
+            "mppt_limits_a": pv_inputs[0]["mppt_limits_a"],
             "pv_max_v": data.get(CONF_PV_MAX_V) or None,
             "output_ceiling_kw": data.get(CONF_OUTPUT_CEILING_KW) or None,
             "import_rate": data.get(CONF_IMPORT_RATE),

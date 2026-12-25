@@ -46,18 +46,19 @@
       },
       "arrays": {
         "title": "Solar arrays and inverter limits",
-        "description": "The names are for {inverter}. The limits apply to every inverter you picked.",
+        "description": "These are for {inverter}. The input voltage and output ceiling are per inverter, and apply to every one you picked.",
         "data": {
           "array_names": "Names of the solar inputs",
           "strings_per_input": "Strings in parallel on each input",
           "mppt_limits_a": "MPPT input current limits",
+          "pack_count": "Battery packs on this inverter",
           "pv_max_v": "Maximum PV input voltage",
           "output_ceiling_kw": "AC output ceiling"
         },
         "data_description": {
           "array_names": "One name per MPPT input, comma-separated, for example South, East + West.",
           "strings_per_input": "In the same order, for example 2, 2. Leave empty if each input has one string. The inverter measures an input as a whole, so parallel strings can't be shown separately.",
-          "mppt_limits_a": "Amps per MPPT input in the same order, for example 26,26,15. Leave empty to skip this check.",
+          "mppt_limits_a": "Amps per input in the same order, for example 26, 26. 0 skips an input. Leave empty to skip this check.",
           "pv_max_v": "0 skips this check.",
           "output_ceiling_kw": "0 skips this check."
         }
@@ -67,11 +68,14 @@
         "description": "These are for {inverter}.",
         "data": {
           "array_names": "Names of the solar inputs",
-          "strings_per_input": "Strings in parallel on each input"
+          "strings_per_input": "Strings in parallel on each input",
+          "mppt_limits_a": "MPPT input current limits",
+          "pack_count": "Battery packs on this inverter"
         },
         "data_description": {
           "array_names": "One name per MPPT input, comma-separated, for example South, East + West.",
-          "strings_per_input": "In the same order, for example 2, 2. Leave empty if each input has one string. The inverter measures an input as a whole, so parallel strings can't be shown separately."
+          "strings_per_input": "In the same order, for example 2, 2. Leave empty if each input has one string. The inverter measures an input as a whole, so parallel strings can't be shown separately.",
+          "mppt_limits_a": "Amps per input in the same order, for example 26, 26. 0 skips an input. Leave empty to skip this check."
         }
       },
       "grid": {
@@ -123,8 +127,9 @@
       "no_inverters": "No inverters were found on this station.",
       "pick_inverter": "Tick at least one inverter.",
       "no_arrays": "Enter at least one array name.",
-      "bad_mppt_limits": "Enter one number per array, in the same order as the names.",
-      "bad_strings": "Enter one whole number per input, in the same order as the names."
+      "bad_mppt_limits": "Enter one number from 0 to 1000 per input, in the same order as the names.",
+      "bad_strings": "Enter one whole number per input, in the same order as the names.",
+      "too_many_arrays": "An inverter has at most 3 solar inputs. Give strings that share an input one name, such as East + West."
     },
     "abort": {
       "already_configured": "This station is already set up.",
@@ -177,11 +182,14 @@
         "description": "These are for {inverter}.",
         "data": {
           "array_names": "Names of the solar inputs",
-          "strings_per_input": "Strings in parallel on each input"
+          "strings_per_input": "Strings in parallel on each input",
+          "mppt_limits_a": "MPPT input current limits",
+          "pack_count": "Battery packs on this inverter"
         },
         "data_description": {
           "array_names": "One name per MPPT input, comma-separated, for example South, East + West.",
-          "strings_per_input": "In the same order, for example 2, 2. Leave empty if each input has one string. The inverter measures an input as a whole, so parallel strings can't be shown separately."
+          "strings_per_input": "In the same order, for example 2, 2. Leave empty if each input has one string. The inverter measures an input as a whole, so parallel strings can't be shown separately.",
+          "mppt_limits_a": "Amps per input in the same order, for example 26, 26. 0 skips an input. Leave empty to skip this check."
         }
       },
       "temperatures": {
@@ -204,7 +212,9 @@
     },
     "error": {
       "no_arrays": "Enter at least one array name.",
-      "bad_strings": "Enter one whole number per input, in the same order as the names."
+      "bad_strings": "Enter one whole number per input, in the same order as the names.",
+      "too_many_arrays": "An inverter has at most 3 solar inputs. Give strings that share an input one name, such as East + West.",
+      "bad_mppt_limits": "Enter one number from 0 to 1000 per input, in the same order as the names."
     }
   },
   "selector": {

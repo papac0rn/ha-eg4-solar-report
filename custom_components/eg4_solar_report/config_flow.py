@@ -58,6 +58,7 @@ from .const import (
     CONF_USERNAME,
     CONF_UTILITY_NAME,
     DEFAULT_ARRAY_NAMES,
+    MAX_INPUTS,
     DEFAULT_BATTERY_KWH,
     DEFAULT_CELL_V_MAX,
     DEFAULT_HV_ACT,
@@ -123,31 +124,63 @@ def _split_csv(value: str) -> list[str]:
     return [p.strip() for p in (value or "").split(",") if p.strip()]
 
 
-def _is_number(value: str) -> bool:
+def _is_limit(value: str) -> bool:
+    """A current limit in amps; 0 leaves that input unchecked. Also refuses nan and inf."""
     try:
-        float(value)
+        return 0 <= float(value) <= 1000
     except ValueError:
         return False
-    return True
 
 
-def _read_inputs(user_input: dict[str, Any]) -> tuple[dict[str, list], dict[str, str]]:
-    """One inverter's solar inputs as typed, plus any form errors."""
+def _read_inputs(user_input: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """One inverter's solar inputs (and packs) as typed, plus any form errors."""
     names = _split_csv(user_input[CONF_ARRAY_NAMES])
     strings = _split_csv(user_input.get(CONF_STRINGS, ""))
+    limits = _split_csv(user_input.get(CONF_MPPT_LIMITS_A, ""))
     errors = {}
     if not names:
         errors[CONF_ARRAY_NAMES] = "no_arrays"
-    elif strings and (len(strings) != len(names) or not all(s.isdecimal() and 1 <= int(s) <= 20 for s in strings)):
+    elif len(names) > MAX_INPUTS:
+        errors[CONF_ARRAY_NAMES] = "too_many_arrays"
+    if strings and (len(strings) != len(names) or not all(s.isdecimal() and 1 <= int(s) <= 20 for s in strings)):
         errors[CONF_STRINGS] = "bad_strings"
-    return {CONF_ARRAY_NAMES: names, CONF_STRINGS: [] if errors else [int(s) for s in strings]}, errors
-
-
-def _inputs_schema(names: str, strings: str) -> dict[Any, Any]:
-    return {
-        vol.Required(CONF_ARRAY_NAMES, default=names): str,
-        vol.Optional(CONF_STRINGS, description={"suggested_value": strings}): str,
+    if limits and (len(limits) != len(names) or not all(_is_limit(v) for v in limits)):
+        errors[CONF_MPPT_LIMITS_A] = "bad_mppt_limits"
+    if errors:
+        return {}, errors
+    inputs = {
+        CONF_ARRAY_NAMES: names,
+        CONF_STRINGS: [int(s) for s in strings],
+        CONF_MPPT_LIMITS_A: [float(v) for v in limits],
     }
+    if CONF_PACK_COUNT in user_input:
+        inputs[CONF_PACK_COUNT] = int(user_input[CONF_PACK_COUNT])
+    return inputs, {}
+
+
+def _as_typed(inputs: dict[str, Any]) -> dict[str, Any]:
+    """Stored inputs the way the form shows them."""
+    return {
+        CONF_ARRAY_NAMES: ", ".join(inputs[CONF_ARRAY_NAMES]) or DEFAULT_ARRAY_NAMES,
+        CONF_STRINGS: ", ".join(map(str, inputs[CONF_STRINGS])),
+        CONF_MPPT_LIMITS_A: ", ".join(f"{v:g}" for v in inputs[CONF_MPPT_LIMITS_A]),
+    }
+
+
+def _inputs_schema(shown: dict[str, Any], packs: int | None) -> dict[Any, Any]:
+    """The fields for one inverter. A field the user emptied is missing from what was typed, and stays empty."""
+    schema: dict[Any, Any] = {vol.Required(CONF_ARRAY_NAMES, default=shown.get(CONF_ARRAY_NAMES, "")): str}
+    for key in (CONF_STRINGS, CONF_MPPT_LIMITS_A):
+        schema[vol.Optional(key, description={"suggested_value": shown.get(key, "")})] = str
+    if packs is not None:
+        schema[vol.Required(CONF_PACK_COUNT, default=shown.get(CONF_PACK_COUNT, packs))] = _number(1, 64, 1)
+    return schema
+
+
+def _share_of_packs(total: float | None, count: int, k: int) -> int:
+    """An even split to start from, adding up to the total."""
+    each, rest = divmod(int(total or 0), count)
+    return max(each + (k < rest), 1)
 
 
 def _which_inverter(serials: list[str], k: int) -> str:
@@ -197,6 +230,7 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
         self._plants: list[dict[str, Any]] = []
         self._inverters: list[dict[str, Any]] = []
         self._battery: dict[str, Any] | None = None
+        self._bank_packs: list[int | None] = []
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None):
         """Step 1: use the inverters EG4 Web Monitor already has, or sign in to the Monitor Center."""
@@ -210,10 +244,7 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
         self._inverters = [i for i in ha_eg4.inverters(self.hass) if i["serial"] not in used]
         if not self._inverters:
             return self.async_abort(reason="already_configured")
-        plant_id = f"web_monitor_{self._inverters[0]['serial']}"
-        await self.async_set_unique_id(plant_id)
-        self._abort_if_unique_id_configured()
-        self._data.update({CONF_PLANT_ID: plant_id, CONF_PLANT_NAME: "EG4 system"})
+        self._data[CONF_PLANT_NAME] = "EG4 system"
         return await self.async_step_system()
 
     async def _async_try_account(self, account: dict[str, Any]) -> str | None:
@@ -319,10 +350,16 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
             errors[CONF_INVERTERS] = "pick_inverter"
         elif user_input is not None:
             self._data.update(user_input)
+            if not self._client:
+                # Named after an inverter that was picked, so the others can still be set up on their own
+                self._data[CONF_PLANT_ID] = f"web_monitor_{user_input[CONF_INVERTERS][0]}"
+                await self.async_set_unique_id(self._data[CONF_PLANT_ID])
+                self._abort_if_unique_id_configured()
             # On one shared bank, every inverter reports the whole bank. Separate banks are added up
             separate = self._data.get(CONF_SHARED_BATTERY) is False
             serials = self._data[CONF_INVERTERS]
             banks = [await self._async_find_battery(s) for s in (serials if separate else serials[:1])]
+            self._bank_packs = [b.get("packs") for b in banks]
             self._battery = {
                 key: round(sum(b[key] for b in banks), 1) if all(b.get(key) for b in banks) else None
                 for key in ("ah", "kwh", "packs")
@@ -394,47 +431,55 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_BATTERY_KWH, default=kwh_default): _number(0, 1000, 0.1, "kWh"),
-                    vol.Required(CONF_PACK_COUNT, default=packs_default): _number(1, 64, 1),
+                    # With a bank per inverter, the count is asked with each inverter's solar inputs
+                    **({} if self._separate_banks() else {vol.Required(CONF_PACK_COUNT, default=packs_default): _number(1, 64, 1)}),
                     vol.Required(CONF_PACK_DISCHARGE_A, default=0): _number(0, 1000, 1, "A"),
                     vol.Required(CONF_CELL_V_MAX, default=DEFAULT_CELL_V_MAX): _number(2, 5, 0.01, "V"),
                 }
             ),
         )
 
+    def _separate_banks(self) -> bool:
+        return len(self._data.get(CONF_INVERTERS, [])) > 1 and self._data.get(CONF_SHARED_BATTERY) is False
+
+    def _packs_shown(self, k: int) -> int | None:
+        """The pack count to start from for inverter k, or None when it isn't asked."""
+        if not self._separate_banks():
+            return None
+        found = self._bank_packs[k] if k < len(self._bank_packs) else None
+        return found or DEFAULT_PACK_COUNT
+
     async def async_step_arrays(self, user_input: dict[str, Any] | None = None):
-        """Step 4: PV arrays and inverter limits (pre-filled for known system types)."""
+        """Step 4: the first inverter's PV arrays, and the inverter limits (pre-filled for known system types)."""
         errors: dict[str, str] = {}
         if user_input is not None:
             inputs, errors = _read_inputs(user_input)
-            names = inputs[CONF_ARRAY_NAMES]
-            limits = _split_csv(user_input.get(CONF_MPPT_LIMITS_A, ""))
-            if not errors and limits and (len(limits) != len(names) or not all(_is_number(v) for v in limits)):
-                errors[CONF_MPPT_LIMITS_A] = "bad_mppt_limits"
             if not errors:
-                user_input = {k: v for k, v in user_input.items() if k != CONF_STRINGS}
-                user_input[CONF_ARRAY_NAMES] = ",".join(names)
-                user_input[CONF_MPPT_LIMITS_A] = ",".join(limits)
-                self._data.update({**user_input, CONF_PV_INPUTS: [inputs]})
+                self._data.update({
+                    CONF_PV_MAX_V: user_input[CONF_PV_MAX_V],
+                    CONF_OUTPUT_CEILING_KW: user_input[CONF_OUTPUT_CEILING_KW],
+                    CONF_ARRAY_NAMES: ",".join(inputs[CONF_ARRAY_NAMES]),
+                    CONF_MPPT_LIMITS_A: ",".join(f"{v:g}" for v in inputs[CONF_MPPT_LIMITS_A]),
+                    CONF_PV_INPUTS: [inputs],
+                })
                 return await self.async_step_arrays_next()
 
         profile = SYSTEM_PROFILES.get(self._data.get(CONF_SYSTEM_TYPE), EMPTY_PROFILE)
         # One name per limit, or the prefilled form would be refused
-        inputs = len(_split_csv(profile["mppt_limits_a"]))
-        suggested = ", ".join(f"Array {k + 1}" for k in range(inputs)) or DEFAULT_ARRAY_NAMES
-        typed = user_input or {}
+        count = len(_split_csv(profile["mppt_limits_a"]))
+        shown = user_input if user_input is not None else {
+            CONF_ARRAY_NAMES: ", ".join(f"Array {k + 1}" for k in range(count)) or DEFAULT_ARRAY_NAMES,
+            CONF_MPPT_LIMITS_A: profile["mppt_limits_a"],
+        }
         return self.async_show_form(
             step_id="arrays",
             description_placeholders={"inverter": _which_inverter(self._data.get(CONF_INVERTERS, []), 0)},
             data_schema=vol.Schema(
                 {
-                    **_inputs_schema(typed.get(CONF_ARRAY_NAMES, suggested), typed.get(CONF_STRINGS, "")),
-                    vol.Optional(
-                        CONF_MPPT_LIMITS_A,
-                        description={"suggested_value": typed.get(CONF_MPPT_LIMITS_A, profile["mppt_limits_a"])},
-                    ): str,
-                    vol.Required(CONF_PV_MAX_V, default=typed.get(CONF_PV_MAX_V, profile["pv_max_v"])): _number(0, 1500, 1, "V"),
+                    **_inputs_schema(shown, self._packs_shown(0)),
+                    vol.Required(CONF_PV_MAX_V, default=shown.get(CONF_PV_MAX_V, profile["pv_max_v"])): _number(0, 1500, 1, "V"),
                     vol.Required(
-                        CONF_OUTPUT_CEILING_KW, default=typed.get(CONF_OUTPUT_CEILING_KW, profile["output_ceiling_kw"])
+                        CONF_OUTPUT_CEILING_KW, default=shown.get(CONF_OUTPUT_CEILING_KW, profile["output_ceiling_kw"])
                     ): _number(0, 200, 0.1, "kW"),
                 }
             ),
@@ -446,20 +491,21 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
         done = self._data[CONF_PV_INPUTS]
         serials = self._data.get(CONF_INVERTERS, [])
         errors: dict[str, str] = {}
-        typed = user_input or {}
+        shown = user_input
         if user_input is not None:
             inputs, errors = _read_inputs(user_input)
             if not errors:
                 done.append(inputs)
-                typed = {}
+                shown = None
         if len(done) >= len(serials):
+            if self._separate_banks():
+                self._data[CONF_PACK_COUNT] = sum(i[CONF_PACK_COUNT] for i in done)
             return await self.async_step_grid()
         return self.async_show_form(
             step_id="arrays_next",
             description_placeholders={"inverter": _which_inverter(serials, len(done))},
             data_schema=vol.Schema(_inputs_schema(
-                typed.get(CONF_ARRAY_NAMES, ", ".join(done[0][CONF_ARRAY_NAMES])),
-                typed.get(CONF_STRINGS, ", ".join(map(str, done[0][CONF_STRINGS]))),
+                _as_typed(done[0]) if shown is None else shown, self._packs_shown(len(done)),
             )),
             errors=errors,
         )
@@ -555,11 +601,18 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
         self._opts: dict[str, Any] = {}
         self._pv_inputs: list[dict[str, list]] = []
 
+    def _separate_banks(self, opts) -> bool:
+        data = self.config_entry.data
+        return len(data.get(CONF_INVERTERS, [])) > 1 and opts.get(
+            CONF_SHARED_BATTERY, data.get(CONF_SHARED_BATTERY, True)) is False
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
             self._opts = {**self.config_entry.options, **user_input}
-            if not user_input.get(OPT_FLOOR_ENTITY):
-                self._opts.pop(OPT_FLOOR_ENTITY, None)
+            # An emptied field is missing from what the page sends
+            for key in (OPT_FLOOR_ENTITY, OPT_OUTAGE_ENTITY, OPT_KNOWN_ISSUES):
+                if not user_input.get(key):
+                    self._opts.pop(key, None)
             if self._opts.get(OPT_NOTIFY_SERVICE) == NOTIFY_NONE:
                 self._opts.pop(OPT_NOTIFY_SERVICE)
             return await self.async_step_inputs()
@@ -600,7 +653,8 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
         schema[vol.Optional(OPT_KNOWN_ISSUES, description={"suggested_value": opts.get(OPT_KNOWN_ISSUES, "")})] = str
         # System facts found at setup, correctable here
         schema[vol.Required(CONF_BATTERY_KWH, default=opts.get(CONF_BATTERY_KWH, data.get(CONF_BATTERY_KWH, 0)))] = _number(0, 1000, 0.1, "kWh")
-        schema[vol.Required(CONF_PACK_COUNT, default=opts.get(CONF_PACK_COUNT, data.get(CONF_PACK_COUNT, DEFAULT_PACK_COUNT)))] = _number(1, 64, 1)
+        if not self._separate_banks(opts):  # otherwise asked per inverter, on the next pages
+            schema[vol.Required(CONF_PACK_COUNT, default=opts.get(CONF_PACK_COUNT, data.get(CONF_PACK_COUNT, DEFAULT_PACK_COUNT)))] = _number(1, 64, 1)
         schema[vol.Required(CONF_PACK_DISCHARGE_A, default=opts.get(CONF_PACK_DISCHARGE_A, data.get(CONF_PACK_DISCHARGE_A, 0)))] = _number(0, 1000, 1, "A")
         if len(data.get(CONF_INVERTERS, [])) > 1:
             shared = opts.get(CONF_SHARED_BATTERY, data.get(CONF_SHARED_BATTERY, True))
@@ -622,25 +676,31 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
     async def async_step_inputs(self, user_input: dict[str, Any] | None = None):
         """The solar inputs, one page per inverter."""
         data = self.config_entry.data
+        serials = data.get(CONF_INVERTERS, [])
         current = pv_inputs_for(data, self.config_entry.options)
         errors: dict[str, str] = {}
-        typed = user_input or {}
+        shown = user_input
         if user_input is not None:
             inputs, errors = _read_inputs(user_input)
             if not errors:
                 self._pv_inputs.append(inputs)
-                typed = {}
+                shown = None
         k = len(self._pv_inputs)
+        separate = self._separate_banks(self._opts)
         if k >= len(current):
             self._opts[CONF_PV_INPUTS] = self._pv_inputs
+            if separate:
+                self._opts[CONF_PACK_COUNT] = sum(i[CONF_PACK_COUNT] for i in self._pv_inputs)
             return await self.async_step_temperatures()
+        packs = None
+        if separate:
+            total = self._opts.get(CONF_PACK_COUNT) or data.get(CONF_PACK_COUNT)
+            found = (ha_eg4.battery_bank(self.hass, serials[k]) or {}).get("packs")
+            packs = current[k][CONF_PACK_COUNT] or found or _share_of_packs(total, len(serials), k)
         return self.async_show_form(
             step_id="inputs",
-            description_placeholders={"inverter": _which_inverter(data.get(CONF_INVERTERS, []), k)},
-            data_schema=vol.Schema(_inputs_schema(
-                typed.get(CONF_ARRAY_NAMES, ", ".join(current[k]["array_names"]) or DEFAULT_ARRAY_NAMES),
-                typed.get(CONF_STRINGS, ", ".join(map(str, current[k]["strings_per_input"]))),
-            )),
+            description_placeholders={"inverter": _which_inverter(serials, k)},
+            data_schema=vol.Schema(_inputs_schema(_as_typed(current[k]) if shown is None else shown, packs)),
             errors=errors,
         )
 
