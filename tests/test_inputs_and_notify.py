@@ -100,7 +100,9 @@ def test_setup_asks_once_per_inverter(flow_mod):
     assert "Inverter 1 of 2" in first["description_placeholders"]["inverter"]
     typed = {"array_names": "E + W, South", "strings_per_input": "2,1", "mppt_limits_a": "35,35", "pv_max_v": 480,
              "output_ceiling_kw": 12}
-    assert run(flow.async_step_arrays({**typed, "strings_per_input": "2"}))["errors"] == {"strings_per_input": "bad_strings"}
+    again = run(flow.async_step_arrays({**typed, "strings_per_input": "2", "pv_max_v": 450}))
+    assert again["errors"] == {"strings_per_input": "bad_strings"}
+    assert again["data_schema"]({})["pv_max_v"] == 450  # a mistake doesn't undo the other fields
     second = run(flow.async_step_arrays(typed))
     assert second["step_id"] == "arrays_next" and "2222" in second["description_placeholders"]["inverter"]
     assert run(flow.async_step_arrays_next({"array_names": ""}))["step_id"] == "arrays_next"

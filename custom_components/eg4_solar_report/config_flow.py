@@ -429,10 +429,13 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
                 {
                     **_inputs_schema(typed.get(CONF_ARRAY_NAMES, suggested), typed.get(CONF_STRINGS, "")),
                     vol.Optional(
-                        CONF_MPPT_LIMITS_A, description={"suggested_value": profile["mppt_limits_a"]}
+                        CONF_MPPT_LIMITS_A,
+                        description={"suggested_value": typed.get(CONF_MPPT_LIMITS_A, profile["mppt_limits_a"])},
                     ): str,
-                    vol.Required(CONF_PV_MAX_V, default=profile["pv_max_v"]): _number(0, 1500, 1, "V"),
-                    vol.Required(CONF_OUTPUT_CEILING_KW, default=profile["output_ceiling_kw"]): _number(0, 200, 0.1, "kW"),
+                    vol.Required(CONF_PV_MAX_V, default=typed.get(CONF_PV_MAX_V, profile["pv_max_v"])): _number(0, 1500, 1, "V"),
+                    vol.Required(
+                        CONF_OUTPUT_CEILING_KW, default=typed.get(CONF_OUTPUT_CEILING_KW, profile["output_ceiling_kw"])
+                    ): _number(0, 200, 0.1, "kW"),
                 }
             ),
             errors=errors,
