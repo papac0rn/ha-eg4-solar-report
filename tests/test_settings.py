@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import re
+from types import SimpleNamespace
 
 import pytest
 from conftest import PKG_DIR
@@ -44,3 +45,19 @@ def test_setup_asks_again_when_no_inverter_is_ticked():
     result = asyncio.run(flow.async_step_system({"inverters": [], "system_type": "Other", "parallel_count": 1, "gridboss": False}))
     assert result["step_id"] == "system"
     assert result["errors"] == {"inverters": "pick_inverter"}
+
+
+def test_configure_can_empty_optional_fields(monkeypatch):
+    pytest.importorskip("homeassistant")
+    try:
+        flow_mod = importlib.import_module("eg4sr.config_flow")
+    except ImportError as err:
+        pytest.skip(f"Home Assistant is only partly installed: {err}")
+    kept = {"outage_entity": "binary_sensor.x", "known_issues": "grid_outages", "floor_entity": "number.x",
+            "notify_service": "notify.x", "weekly_enabled": True}
+    entry = SimpleNamespace(data={}, options=kept)
+    monkeypatch.setattr(flow_mod.Eg4SolarReportOptionsFlow, "config_entry", entry, raising=False)
+    flow = flow_mod.Eg4SolarReportOptionsFlow()
+    flow.async_show_form = lambda **kw: kw
+    asyncio.run(flow.async_step_init({"temp_unit": "f"}))
+    assert flow._opts == {"weekly_enabled": True, "temp_unit": "f"}

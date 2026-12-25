@@ -789,3 +789,25 @@ def test_a_day_counter_that_resets_late_does_not_bring_yesterday_along():
     # Later in the day a dip is a bad reading, not a reset
     times = [datetime(2026, 9, 26, h) for h in (0, 5, 12, 13, 14)]
     assert analyzer._day_total([0, 4, 9, 0, 8], times) == 9
+
+
+@pytest.mark.parametrize("carried", [0.4, 10.0, 25.0, 80.0])
+def test_a_late_reset_is_not_a_counter_mismatch(carried):
+    def edit(rows):
+        rows[0]["ePv1Day"] = rows[1]["ePv1Day"] = carried
+    plain, late = _day_ctx(), _day_ctx(edit=edit)
+    assert late.daily == plain.daily
+    assert analyzer.rule_data_counter_crosscheck(late).result == analyzer.rule_data_counter_crosscheck(plain).result
+
+
+def test_house_load_is_never_negative():
+    def edit(rows):
+        for r in rows:
+            r.update({"eInvDay": 0, "eToUserDay": 1.0, "eToGridDay": 1.2})
+    assert _day_ctx(edit=edit).daily[0]["load"] == 0
+
+
+def test_the_battery_floor_reaches_the_sensor():
+    content = (FIXTURES / "day-2026-09-26.xls").read_bytes()
+    report = analyzer.build_report({"inverter": [content]}, {**SETTINGS, "soc_floor": 40}, DAY, DAY)
+    assert report["soc_floor"] == 40

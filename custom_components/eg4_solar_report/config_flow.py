@@ -441,8 +441,10 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
             self._opts = {**self.config_entry.options, **user_input}
-            if not user_input.get(OPT_FLOOR_ENTITY):
-                self._opts.pop(OPT_FLOOR_ENTITY, None)
+            # An emptied field is missing from what the page sends
+            for key in (OPT_FLOOR_ENTITY, OPT_OUTAGE_ENTITY, OPT_KNOWN_ISSUES, OPT_NOTIFY_SERVICE):
+                if not user_input.get(key):
+                    self._opts.pop(key, None)
             return await self.async_step_temperatures()
 
         opts = self.config_entry.options
