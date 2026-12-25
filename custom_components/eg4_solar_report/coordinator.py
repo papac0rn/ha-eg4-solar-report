@@ -21,7 +21,6 @@ from . import analyzer, charts, gridprot, ha_eg4, parallel, recorder_source, thr
 from .api import Eg4AuthError, Eg4Error, Eg4MonitorClient
 from .const import (
     DOMAIN,
-    CONF_ARRAY_NAMES,
     CONF_BATTERY_KWH,
     CONF_CELL_V_MAX,
     CONF_GRIDBOSS,
@@ -53,6 +52,7 @@ from .const import (
     DATA_SOURCE_RECORDER,
     OPT_DATA_SOURCE,
     OPT_FLOOR_ENTITY,
+    NOTIFY_NONE,
     OPT_NOTIFY_SERVICE,
     OPT_NOTIFY_SEVERITIES,
     OPT_OUTAGE_DELAY,
@@ -71,6 +71,7 @@ from .const import (
     VERDICT_ERROR,
     WEEKDAYS,
     option_or_data,
+    pv_inputs_for,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -267,7 +268,7 @@ class ReportManager:
 
     def _settings(self) -> dict[str, Any]:
         data, opts = self.entry.data, self.entry.options
-        names = [n.strip() for n in data.get(CONF_ARRAY_NAMES, "").split(",") if n.strip()]
+        pv_inputs = pv_inputs_for(data, opts)
         limits = [float(v) for v in data.get(CONF_MPPT_LIMITS_A, "").split(",") if v.strip()]
         return {
             "system_type": data.get(CONF_SYSTEM_TYPE),
@@ -278,7 +279,9 @@ class ReportManager:
             "pack_count": int(opts.get(CONF_PACK_COUNT) or data.get(CONF_PACK_COUNT, 0)),
             "pack_discharge_a": option_or_data(opts, data, CONF_PACK_DISCHARGE_A),
             "cell_v_max": option_or_data(opts, data, CONF_CELL_V_MAX),
-            "array_names": names,
+            "array_names": pv_inputs[0]["array_names"],
+            "strings_per_input": pv_inputs[0]["strings_per_input"],
+            "pv_inputs": pv_inputs,
             "mppt_limits_a": limits,
             "pv_max_v": data.get(CONF_PV_MAX_V) or None,
             "output_ceiling_kw": data.get(CONF_OUTPUT_CEILING_KW) or None,
@@ -467,12 +470,16 @@ class ReportManager:
 
     async def _async_push(self, title: str, message: str) -> None:
         target = (self.entry.options.get(OPT_NOTIFY_SERVICE) or "").strip()
-        if not target:
+        if not target or target == NOTIFY_NONE:
             return
         service = target.split(".", 1)[1] if target.startswith("notify.") else target
+        data = {"title": title, "message": message}
+        # Newer integrations offer a notify entity instead of an action of their own
+        if not self.hass.services.has_service("notify", service) and self.hass.states.get(f"notify.{service}"):
+            service, data = "send_message", {**data, "entity_id": f"notify.{service}"}
         try:
             await self.hass.services.async_call(
-                "notify", service, {"title": title, "message": message}, blocking=False
+                "notify", service, data, blocking=False
             )
         except Exception as err:  # noqa: BLE001 - a bad notify target must not break the report
             _LOGGER.warning("Could not send EG4 report notification via %s: %s", target, err)

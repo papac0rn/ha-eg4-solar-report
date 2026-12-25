@@ -39,6 +39,8 @@ CONF_PACK_DISCHARGE_A = "pack_discharge_a"
 CONF_CELL_V_MAX = "cell_v_max"
 CONF_ARRAY_NAMES = "array_names"
 CONF_MPPT_LIMITS_A = "mppt_limits_a"
+CONF_STRINGS = "strings_per_input"
+CONF_PV_INPUTS = "pv_inputs"  # one {array_names, strings_per_input} per inverter, in the order of CONF_INVERTERS
 CONF_PV_MAX_V = "pv_max_v"
 CONF_OUTPUT_CEILING_KW = "output_ceiling_kw"
 CONF_IMPORT_RATE = "import_rate"
@@ -81,6 +83,7 @@ OPT_OUTAGE_ENABLED = "outage_enabled"
 OPT_OUTAGE_ENTITY = "outage_entity"
 OPT_OUTAGE_DELAY = "outage_delay_minutes"
 OPT_NOTIFY_SERVICE = "notify_service"
+NOTIFY_NONE = "none"
 OPT_NOTIFY_SEVERITIES = "notify_severities"
 OPT_KNOWN_ISSUES = "known_issues"
 OPT_FLOOR_ENTITY = "floor_entity"  # optional: an entity holding the normal on-grid floor %
@@ -130,3 +133,17 @@ SERVICE_GENERATE = "generate"
 def option_or_data(opts: Mapping[str, Any], data: Mapping[str, Any], key: str) -> Any:
     """An option, even 0 (automatic), wins over the value saved at setup."""
     return opts[key] if opts.get(key) is not None else data.get(key)
+
+
+def pv_inputs_for(data, opts=None) -> list[dict[str, list]]:
+    """Input names and strings per input for each inverter. Setups made before 0.3.0-beta.3 have one list of names."""
+    stored = (opts or {}).get(CONF_PV_INPUTS) or data.get(CONF_PV_INPUTS) or []
+    names = [n.strip() for n in (data.get(CONF_ARRAY_NAMES) or "").split(",") if n.strip()]
+    out = []
+    for k in range(max(len(data.get(CONF_INVERTERS) or []), 1)):
+        own = stored[k] if k < len(stored) else {}
+        out.append({
+            "array_names": list(own.get(CONF_ARRAY_NAMES) or names),
+            "strings_per_input": [int(n) for n in own.get(CONF_STRINGS) or []],
+        })
+    return out

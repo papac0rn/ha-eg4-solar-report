@@ -10,7 +10,7 @@ It reads your EG4 inverter's own log, either from the **EG4 Monitor Center** (th
 website) or from the history already in your Home Assistant. It runs **22 checks** on it, and tells you **Healthy**, **Watch** or **Act**, with what it found and what to do
 about it. It works on today or on the last 7 days, runs on a schedule if you want, and can run itself after a power outage.
 
-> **This is a test version (0.3.0-beta.2)** that adds parallel inverters, the 12000XP and FlexBOSS 18, and setup without an
+> **This is a test version (0.3.0-beta.3)** that adds parallel inverters, the 12000XP and FlexBOSS 18, and setup without an
 > EG4 login. It was built from real FlexBOSS 21 logs. Parallel systems, the FlexBOSS 18 and the 12000XP have only been tried
 > with made-up data, so compare the numbers with EG4's app. Please [open an issue](https://github.com/papac0rn/ha-eg4-solar-report/issues) if something looks wrong.
 
@@ -77,6 +77,9 @@ Leave every inverter ticked during setup. The report adds them up for solar, hou
 checks each inverter by itself, so a problem says which one has it. If they share one battery bank, say so when asked:
 the bank is then counted once.
 
+- Setup asks for the names of the solar inputs on each inverter. You can change them later under **Configure**.
+- If two strings share an input, name it for both, such as "East + West", and enter how many strings it has. The inverter
+  measures an input as a whole, so the report can't show the strings separately.
 - If one inverter has no data for a day, the report says so, because that day's totals are too low.
 - With a GridBOSS, compare import and house load with EG4's app. That combination hasn't been checked.
 

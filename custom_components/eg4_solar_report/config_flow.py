@@ -31,6 +31,8 @@ from .api import Eg4AuthError, Eg4Error, Eg4MonitorClient
 from .button import TARGET_NEW, TARGET_NONE, dashboard_choices
 from .const import (
     CONF_ARRAY_NAMES,
+    CONF_PV_INPUTS,
+    CONF_STRINGS,
     CONF_BATTERY_KWH,
     CONF_CELL_V_MAX,
     CONF_EXPORT_CREDIT,
@@ -77,6 +79,7 @@ from .const import (
     OPT_KNOWN_ISSUES,
     OPT_FLOOR_ENTITY,
     OPT_REPORT_LOCATION,
+    NOTIFY_NONE,
     OPT_NOTIFY_SERVICE,
     OPT_NOTIFY_SEVERITIES,
     OPT_OUTAGE_DELAY,
@@ -87,6 +90,7 @@ from .const import (
     OPT_WEEKLY_TIME,
     SERVERS,
     base_url_for,
+    pv_inputs_for,
     SEVERITY_ACT,
     SEVERITY_INFO,
     SEVERITY_WATCH,
@@ -125,6 +129,55 @@ def _is_number(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _read_inputs(user_input: dict[str, Any]) -> tuple[dict[str, list], dict[str, str]]:
+    """One inverter's solar inputs as typed, plus any form errors."""
+    names = _split_csv(user_input[CONF_ARRAY_NAMES])
+    strings = _split_csv(user_input.get(CONF_STRINGS, ""))
+    errors = {}
+    if not names:
+        errors[CONF_ARRAY_NAMES] = "no_arrays"
+    elif strings and (len(strings) != len(names) or not all(s.isdecimal() and 1 <= int(s) <= 20 for s in strings)):
+        errors[CONF_STRINGS] = "bad_strings"
+    return {CONF_ARRAY_NAMES: names, CONF_STRINGS: [] if errors else [int(s) for s in strings]}, errors
+
+
+def _inputs_schema(names: str, strings: str) -> dict[Any, Any]:
+    return {
+        vol.Required(CONF_ARRAY_NAMES, default=names): str,
+        vol.Optional(CONF_STRINGS, description={"suggested_value": strings}): str,
+    }
+
+
+def _which_inverter(serials: list[str], k: int) -> str:
+    if len(serials) < 2:
+        return "your inverter"
+    return f"Inverter {k + 1} of {len(serials)}, the one ending in {serials[k][-4:]}"
+
+
+def _notify_value(value: str | None) -> str:
+    """The stored choice as the list spells it (it used to be typed by hand, with or without the prefix)."""
+    value = (value or "").strip()
+    if not value or value == NOTIFY_NONE:
+        return NOTIFY_NONE
+    return value if value.startswith("notify.") else f"notify.{value}"
+
+
+def _notify_selector(hass, current: str) -> SelectSelector:
+    """Every way this Home Assistant can send a notification, plus the current choice if it is missing right now."""
+    labels = {}
+    for service in hass.services.async_services().get("notify", {}):
+        if service != "send_message":
+            name = service.removeprefix("mobile_app_").replace("_", " ").capitalize()
+            labels[f"notify.{service}"] = f"{name} (notify.{service})"
+    for state in hass.states.async_all("notify"):
+        labels.setdefault(state.entity_id, f"{state.name} ({state.entity_id})")
+    if current != NOTIFY_NONE:
+        labels.setdefault(current, f"{current} (not found right now)")
+    options = [SelectOptionDict(value=NOTIFY_NONE, label="No notifications")]
+    options += [SelectOptionDict(value=v, label=t) for v, t in sorted(labels.items(), key=lambda x: x[1].lower())]
+    return SelectSelector(SelectSelectorConfig(options=options, mode=SelectSelectorMode.DROPDOWN))
 
 
 def _guess_system_type(model: str) -> str:
@@ -352,27 +405,29 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
         """Step 4: PV arrays and inverter limits (pre-filled for known system types)."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            names = _split_csv(user_input[CONF_ARRAY_NAMES])
+            inputs, errors = _read_inputs(user_input)
+            names = inputs[CONF_ARRAY_NAMES]
             limits = _split_csv(user_input.get(CONF_MPPT_LIMITS_A, ""))
-            if not names:
-                errors[CONF_ARRAY_NAMES] = "no_arrays"
-            elif limits and (len(limits) != len(names) or not all(_is_number(v) for v in limits)):
+            if not errors and limits and (len(limits) != len(names) or not all(_is_number(v) for v in limits)):
                 errors[CONF_MPPT_LIMITS_A] = "bad_mppt_limits"
-            else:
+            if not errors:
+                user_input = {k: v for k, v in user_input.items() if k != CONF_STRINGS}
                 user_input[CONF_ARRAY_NAMES] = ",".join(names)
                 user_input[CONF_MPPT_LIMITS_A] = ",".join(limits)
-                self._data.update(user_input)
-                return await self.async_step_grid()
+                self._data.update({**user_input, CONF_PV_INPUTS: [inputs]})
+                return await self.async_step_arrays_next()
 
         profile = SYSTEM_PROFILES.get(self._data.get(CONF_SYSTEM_TYPE), EMPTY_PROFILE)
         # One name per limit, or the prefilled form would be refused
         inputs = len(_split_csv(profile["mppt_limits_a"]))
         suggested = ", ".join(f"Array {k + 1}" for k in range(inputs)) or DEFAULT_ARRAY_NAMES
+        typed = user_input or {}
         return self.async_show_form(
             step_id="arrays",
+            description_placeholders={"inverter": _which_inverter(self._data.get(CONF_INVERTERS, []), 0)},
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_ARRAY_NAMES, default=suggested): str,
+                    **_inputs_schema(typed.get(CONF_ARRAY_NAMES, suggested), typed.get(CONF_STRINGS, "")),
                     vol.Optional(
                         CONF_MPPT_LIMITS_A, description={"suggested_value": profile["mppt_limits_a"]}
                     ): str,
@@ -380,6 +435,29 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Required(CONF_OUTPUT_CEILING_KW, default=profile["output_ceiling_kw"]): _number(0, 200, 0.1, "kW"),
                 }
             ),
+            errors=errors,
+        )
+
+    async def async_step_arrays_next(self, user_input: dict[str, Any] | None = None):
+        """Step 4b: the solar inputs of each further inverter, one page each."""
+        done = self._data[CONF_PV_INPUTS]
+        serials = self._data.get(CONF_INVERTERS, [])
+        errors: dict[str, str] = {}
+        typed = user_input or {}
+        if user_input is not None:
+            inputs, errors = _read_inputs(user_input)
+            if not errors:
+                done.append(inputs)
+                typed = {}
+        if len(done) >= len(serials):
+            return await self.async_step_grid()
+        return self.async_show_form(
+            step_id="arrays_next",
+            description_placeholders={"inverter": _which_inverter(serials, len(done))},
+            data_schema=vol.Schema(_inputs_schema(
+                typed.get(CONF_ARRAY_NAMES, ", ".join(done[0][CONF_ARRAY_NAMES])),
+                typed.get(CONF_STRINGS, ", ".join(map(str, done[0][CONF_STRINGS]))),
+            )),
             errors=errors,
         )
 
@@ -468,17 +546,20 @@ def _from_unit(value: float, unit: str) -> float:
 
 
 class Eg4SolarReportOptionsFlow(OptionsFlow):
-    """Two steps: report settings and system facts, then temperature thresholds in the chosen unit."""
+    """Report settings and system facts, each inverter's solar inputs, then temperature thresholds in the chosen unit."""
 
     def __init__(self) -> None:
         self._opts: dict[str, Any] = {}
+        self._pv_inputs: list[dict[str, list]] = []
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
             self._opts = {**self.config_entry.options, **user_input}
             if not user_input.get(OPT_FLOOR_ENTITY):
                 self._opts.pop(OPT_FLOOR_ENTITY, None)
-            return await self.async_step_temperatures()
+            if self._opts.get(OPT_NOTIFY_SERVICE) == NOTIFY_NONE:
+                self._opts.pop(OPT_NOTIFY_SERVICE)
+            return await self.async_step_inputs()
 
         opts = self.config_entry.options
         data = self.config_entry.data
@@ -503,7 +584,8 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
         )
         schema[outage_key] = EntitySelector(EntitySelectorConfig(domain="binary_sensor"))
         schema[vol.Required(OPT_OUTAGE_DELAY, default=opts.get(OPT_OUTAGE_DELAY, DEFAULT_OUTAGE_DELAY))] = _number(0, 240, 1, "min")
-        schema[vol.Optional(OPT_NOTIFY_SERVICE, description={"suggested_value": opts.get(OPT_NOTIFY_SERVICE, "")})] = str
+        notify = _notify_value(opts.get(OPT_NOTIFY_SERVICE))
+        schema[vol.Required(OPT_NOTIFY_SERVICE, default=notify)] = _notify_selector(self.hass, notify)
         schema[vol.Required(OPT_NOTIFY_SEVERITIES, default=opts.get(OPT_NOTIFY_SEVERITIES, [SEVERITY_ACT]))] = SelectSelector(
             SelectSelectorConfig(
                 options=[SEVERITY_ACT, SEVERITY_WATCH, SEVERITY_INFO],
@@ -533,6 +615,31 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
             SelectSelectorConfig(options=["f", "c"], translation_key="temp_unit", mode=SelectSelectorMode.LIST)
         )
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema))
+
+    async def async_step_inputs(self, user_input: dict[str, Any] | None = None):
+        """The solar inputs, one page per inverter."""
+        data = self.config_entry.data
+        current = pv_inputs_for(data, self.config_entry.options)
+        errors: dict[str, str] = {}
+        typed = user_input or {}
+        if user_input is not None:
+            inputs, errors = _read_inputs(user_input)
+            if not errors:
+                self._pv_inputs.append(inputs)
+                typed = {}
+        k = len(self._pv_inputs)
+        if k >= len(current):
+            self._opts[CONF_PV_INPUTS] = self._pv_inputs
+            return await self.async_step_temperatures()
+        return self.async_show_form(
+            step_id="inputs",
+            description_placeholders={"inverter": _which_inverter(data.get(CONF_INVERTERS, []), k)},
+            data_schema=vol.Schema(_inputs_schema(
+                typed.get(CONF_ARRAY_NAMES, ", ".join(current[k]["array_names"]) or DEFAULT_ARRAY_NAMES),
+                typed.get(CONF_STRINGS, ", ".join(map(str, current[k]["strings_per_input"]))),
+            )),
+            errors=errors,
+        )
 
     async def async_step_temperatures(self, user_input: dict[str, Any] | None = None):
         """Thresholds shown and entered in the chosen unit; stored in °C."""

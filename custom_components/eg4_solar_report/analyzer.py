@@ -1356,18 +1356,25 @@ def _mppt_currents(c: Ctx) -> list[list[float | None]]:
     return out
 
 
+def _strings(c: Ctx, k: int) -> int:
+    """Strings wired in parallel on input k (from 0). The inverter only measures the input as a whole."""
+    counts = c.settings.get("strings_per_input") or []
+    return counts[k] if k < len(counts) else 1
+
+
 def rule_inverter_mppt_current(c: Ctx) -> Check:
     limits = list(c.settings.get("mppt_limits_a") or [])
     currents = _mppt_currents(c)
-    facts, worst, hit = [], 0.0, "A string"
+    facts, worst, hit, strings = [], 0.0, "An input", 1
     for k, (name, cur) in enumerate(zip(c.array_names, currents)):
         top, top_t, _i = _max_at(c.log.t, cur)
         if top is None:
             continue
         lim = limits[k] if k < len(limits) else None
-        facts.append((f"MPPT{k + 1} · {name}", f"max {top:.1f} A" + (f" of {lim:g} A" if lim else "")))
+        facts.append((f"MPPT{k + 1} · {name}", f"max {top:.1f} A" + (f" of {lim:g} A" if lim else "")
+                      + (f", {_strings(c, k)} strings in parallel" if _strings(c, k) > 1 else "")))
         if lim and top / lim > worst:
-            worst, hit = top / lim, f"MPPT{k + 1} · {name}"
+            worst, hit, strings = top / lim, f"MPPT{k + 1} · {name}", _strings(c, k)
     if not limits:
         return Check("inverter_mppt_current", "ok", "No MPPT limits configured", facts=facts)
     if not facts:
@@ -1375,15 +1382,16 @@ def rule_inverter_mppt_current(c: Ctx) -> Check:
     if worst > 1.05:
         return Check("inverter_mppt_current", "watch", f"{hit} ran over its current limit", facts=facts,
                      title=f"{hit} over its current limit",
-                     detail="One string drew more current than its MPPT input is rated for.",
-                     action="Check the string's panel count and wiring against the inverter's input rating.")
+                     detail="This input drew more current than it is rated for."
+                            + (f" Its {strings} parallel strings add up." if strings > 1 else ""),
+                     action="Check the panels and wiring on this input against the inverter's input rating.")
     if worst >= 0.98:
         return Check("inverter_mppt_current", "info", f"{hit} touched its MPPT current limit", facts=facts,
                      title=f"{hit} at its input limit at times",
-                     detail="On bright, cold days the string flat-tops slightly at the input limit. That costs a few "
+                     detail="On bright, cold days the input flat-tops slightly at the input limit. That costs a few "
                             "percent of an hour and harms nothing.",
                      action="None.")
-    return Check("inverter_mppt_current", "ok", "All strings under their MPPT limits", facts=facts)
+    return Check("inverter_mppt_current", "ok", "All inputs under their MPPT limits", facts=facts)
 
 
 def rule_inverter_pv_voltage(c: Ctx) -> Check:
@@ -1497,12 +1505,13 @@ def rule_arrays_balance(c: Ctx) -> Check:
         days = [d for d, kk in flagged if kk == k]
         when = " and ".join(_day(single[(d, k)][0]) for d in days[:2])
         share = statistics.median(single[(d, k)][2] for d in days)
+        lost = f", or one of its {_strings(c, k)} parallel strings being off" if _strings(c, k) > 1 else ""
         return Check("arrays_balance", "watch", f"{labels[k]} fell behind on {when}",
                      title=f"{labels[k]} underperformed on {when}",
                      detail=f"In clear sun {labels[k]} made about {share * 100:.0f}% of its output, compared with its "
                             "own usual output at the same time of day, while the other arrays held theirs. Two days "
                             "in a row points at that array rather than the weather.",
-                     action=f"Look for shading, snow, dirt or a tripped breaker on {labels[k]}.", facts=facts)
+                     action=f"Look for shading, snow, dirt or a tripped breaker on {labels[k]}{lost}.", facts=facts)
     if spells:
         return Check("arrays_balance", "info", "No array stood out against its usual output",
                      title="Short dips explained by weather",
@@ -1548,7 +1557,7 @@ def rule_arrays_open_string(c: Ctx) -> Check:
                 run = None
         close(k, run)
     if not hits:
-        return Check("arrays_open_string", "ok", "Every string had voltage while the others were producing")
+        return Check("arrays_open_string", "ok", "Every input had voltage while the others were producing")
     facts = [(f"{_day(t[a])} {_hm(t[a])}–{_hm(t[b])}", f"{labels[k]} under {OPEN_STRING_V} V") for k, (a, b) in hits]
     k, (a, _b) = hits[0]
     return Check("arrays_open_string", "act", f"{labels[k]} had no voltage on {_day(t[a])}",
@@ -1836,7 +1845,7 @@ def mppt_rows(c: Ctx) -> list[dict[str, Any]]:
         rows.append({
             "label": label, "name": c.array_names[k], "kwh": round(kwh, 1), "share_pct": round(kwh / total * 100, 1),
             "peak_kw": round(pk, 2) if pk is not None else None, "peak_at": pk_t.isoformat() if pk_t else None,
-            "peak_a": round(amps, 1) if amps is not None else None, "limit_a": lim,
+            "peak_a": round(amps, 1) if amps is not None else None, "limit_a": lim, "strings": _strings(c, k),
             "v_min": min(working) if working else None, "v_max": max(working) if working else None,
             "status": "info" if lim and amps and amps >= 0.98 * lim else "ok",
         })

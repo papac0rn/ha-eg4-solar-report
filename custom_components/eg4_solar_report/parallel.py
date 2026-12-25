@@ -177,6 +177,9 @@ def _member_settings(settings: Mapping[str, Any], k: int, count: int, shared_bat
     own = ({c: d for c, d in history.items() if ":" not in c} if k == 0
            else {c[len(prefix):]: d for c, d in history.items() if c.startswith(prefix)})
     out = {**settings, "code_history": own}
+    inputs = settings.get("pv_inputs") or []
+    if k < len(inputs):
+        out.update(inputs[k])
     if not shared_battery:
         out["battery_kwh"] = (settings.get("battery_kwh") or 0) / count or None
         out["pack_count"] = int(settings.get("pack_count") or 0) // count
@@ -226,7 +229,8 @@ def build_report(
     combined.no_grid = all(log.no_grid for log in logs)
     house = analyzer._build_ctx(
         combined,
-        {**settings, "array_names": _group_names(labels), "mppt_limits_a": [], "solar_by_inverter": True,
+        {**settings, "array_names": _group_names(labels), "mppt_limits_a": [], "strings_per_input": [],
+         "solar_by_inverter": True,
          "output_ceiling_kw": ceiling * len(logs) if ceiling else None},
         start, end,
     )

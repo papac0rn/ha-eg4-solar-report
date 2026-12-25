@@ -46,17 +46,32 @@
       },
       "arrays": {
         "title": "Solar arrays and inverter limits",
+        "description": "The names are for {inverter}. The limits apply to every inverter you picked.",
         "data": {
-          "array_names": "Array names",
+          "array_names": "Names of the solar inputs",
+          "strings_per_input": "Strings in parallel on each input",
           "mppt_limits_a": "MPPT input current limits",
           "pv_max_v": "Maximum PV input voltage",
           "output_ceiling_kw": "AC output ceiling"
         },
         "data_description": {
-          "array_names": "One name per MPPT input, comma-separated, for example South,East,West.",
+          "array_names": "One name per MPPT input, comma-separated, for example South, East + West.",
+          "strings_per_input": "In the same order, for example 2, 2. Leave empty if each input has one string. The inverter measures an input as a whole, so parallel strings can't be shown separately.",
           "mppt_limits_a": "Amps per MPPT input in the same order, for example 26,26,15. Leave empty to skip this check.",
           "pv_max_v": "0 skips this check.",
           "output_ceiling_kw": "0 skips this check."
+        }
+      },
+      "arrays_next": {
+        "title": "Solar inputs of the next inverter",
+        "description": "These are for {inverter}.",
+        "data": {
+          "array_names": "Names of the solar inputs",
+          "strings_per_input": "Strings in parallel on each input"
+        },
+        "data_description": {
+          "array_names": "One name per MPPT input, comma-separated, for example South, East + West.",
+          "strings_per_input": "In the same order, for example 2, 2. Leave empty if each input has one string. The inverter measures an input as a whole, so parallel strings can't be shown separately."
         }
       },
       "grid": {
@@ -108,7 +123,8 @@
       "no_inverters": "No inverters were found on this station.",
       "pick_inverter": "Tick at least one inverter.",
       "no_arrays": "Enter at least one array name.",
-      "bad_mppt_limits": "Enter one number per array, in the same order as the names."
+      "bad_mppt_limits": "Enter one number per array, in the same order as the names.",
+      "bad_strings": "Enter one whole number per input, in the same order as the names."
     },
     "abort": {
       "already_configured": "This station is already set up.",
@@ -126,7 +142,7 @@
           "outage_enabled": "Report after a grid outage",
           "outage_entity": "Off-grid sensor",
           "outage_delay_minutes": "Wait after the grid returns",
-          "notify_service": "Notify service",
+          "notify_service": "Send notifications to",
           "notify_severities": "Push these severities",
           "known_issues": "Known issues",
           "battery_kwh": "Usable battery capacity",
@@ -144,7 +160,7 @@
           "weekly_day": "The weekly report covers the 7 days ending on this day.",
           "outage_entity": "A binary sensor that is on while the system is off-grid.",
           "outage_delay_minutes": "Gives the EG4 cloud time to catch up before the report runs.",
-          "notify_service": "For example notify.mobile_app_my_phone. Leave empty for no pushes.",
+          "notify_service": "Phones and other targets set up in this Home Assistant.",
           "known_issues": "Comma-separated finding IDs to report as Info instead of Watch or Act.",
           "battery_kwh": "Found at setup from the EG4 integration or the battery itself. 0 works it out from the log.",
           "pack_discharge_a": "0 learns it from the log (the highest limit seen, divided by the pack count).",
@@ -154,6 +170,18 @@
           "hv_act": "0 = automatic: read from your inverter's own over-voltage setting (264 V is assumed if it can't be read). Set a voltage only to override it.",
           "floor_entity": "An entity that holds your normal on-grid floor %, for example a reserve helper. Use it if automations raise the inverter's floor for a while (EV charging, storm holds). Leave empty to use the inverter's setting.",
           "data_source": "Monitor Center export downloads the full .xls log (most complete). Home Assistant history builds the report from the sensors EG4 Web Monitor already keeps, so the report makes no extra requests to EG4. EG4 Web Monitor keeps its own connection to EG4 as before."
+        }
+      },
+      "inputs": {
+        "title": "Solar inputs",
+        "description": "These are for {inverter}.",
+        "data": {
+          "array_names": "Names of the solar inputs",
+          "strings_per_input": "Strings in parallel on each input"
+        },
+        "data_description": {
+          "array_names": "One name per MPPT input, comma-separated, for example South, East + West.",
+          "strings_per_input": "In the same order, for example 2, 2. Leave empty if each input has one string. The inverter measures an input as a whole, so parallel strings can't be shown separately."
         }
       },
       "temperatures": {
@@ -173,6 +201,10 @@
           "temp_heatsink_watch": "A normal summer peak can reach about 93 °C, so the default leaves room above it."
         }
       }
+    },
+    "error": {
+      "no_arrays": "Enter at least one array name.",
+      "bad_strings": "Enter one whole number per input, in the same order as the names."
     }
   },
   "selector": {
