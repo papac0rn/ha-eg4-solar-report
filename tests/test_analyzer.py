@@ -816,3 +816,15 @@ def test_the_battery_floor_reaches_the_sensor():
     settings = {**parallel_tests.SETTINGS, "soc_floor": 40}
     report = analyzer.build_report_from_rows(parallel_tests.rows(), settings, parallel_tests.DAY, parallel_tests.DAY)
     assert report["soc_floor"] == 40
+
+
+def test_backup_power_skips_yesterdays_count():
+    parallel_tests = importlib.import_module("test_parallel")
+
+    def load(stale):
+        rows = parallel_tests.rows(Status="Battery Off Grid", vacr=0, fac=0, eInvDay=0, eToUserDay=0, eToGridDay=0)
+        for i, r in enumerate(rows):
+            r["eEpsDay"] = 20.0 if stale and i < 2 else i * 0.05
+        report = analyzer.build_report_from_rows(rows, parallel_tests.SETTINGS, parallel_tests.DAY, parallel_tests.DAY)
+        return report["daily"][0]["load"]
+    assert load(True) == pytest.approx(load(False), abs=0.11)

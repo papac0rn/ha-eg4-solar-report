@@ -177,6 +177,13 @@
           "data_source": "Monitor Center export downloads the full .xls log (most complete). Home Assistant history builds the report from the sensors EG4 Web Monitor already keeps, so the report makes no extra requests to EG4. EG4 Web Monitor keeps its own connection to EG4 as before."
         }
       },
+      "shared_battery": {
+        "title": "Shared battery",
+        "description": "You changed the inverters to one shared battery bank. How many battery packs are in that bank? Also check that the battery size on the previous page is for the shared bank.",
+        "data": {
+          "pack_count": "Battery packs in the shared bank"
+        }
+      },
       "inputs": {
         "title": "Solar inputs",
         "description": "These are for {inverter}.",

@@ -180,3 +180,33 @@ def test_push_uses_the_action_or_the_entity():
     msg = {"title": "T", "message": "M"}
     assert push("notify.mobile_app_my_phone") == push("mobile_app_my_phone") == [("notify", "mobile_app_my_phone", msg)]
     assert push("notify.tv") == [("notify", "send_message", {**msg, "entity_id": "notify.tv"})]
+
+
+def test_old_limits_only_go_to_an_inverter_they_fit(flow_mod):
+    const = importlib.import_module("eg4sr.const")
+    stored = [{"array_names": ["South", "West"], "strings_per_input": []},
+              {"array_names": ["Barn", "Shed", "Roof"], "strings_per_input": []}]
+    one, two = const.pv_inputs_for({**TWO, "mppt_limits_a": "26,26", "pv_inputs": stored})
+    assert one["mppt_limits_a"] == [26, 26] and two["mppt_limits_a"] == []
+    for inputs in (one, two):
+        assert flow_mod._read_inputs(flow_mod._as_typed(inputs))[1] == {}
+
+
+def test_changing_to_a_shared_battery_asks_its_packs(flow_mod, monkeypatch):
+    stored = [{"array_names": ["A"], "strings_per_input": [], "pack_count": 4}] * 2
+    entry = NS(data={**TWO, "shared_battery": False, "pack_count": 8}, options={"pv_inputs": stored, "pack_count": 8})
+    monkeypatch.setattr(flow_mod.Eg4SolarReportOptionsFlow, "config_entry", entry, raising=False)
+    for seen, default in ((None, None), ({"packs": 4}, 4)):
+        monkeypatch.setattr(flow_mod.ha_eg4, "battery_bank", lambda _h, _s, seen=seen: seen)
+        flow = flow_mod.Eg4SolarReportOptionsFlow()
+        flow.hass, flow.async_show_form = _hass(), lambda **kw: kw
+        page = asyncio.run(flow.async_step_init({"notify_service": "none", "temp_unit": "f", "shared_battery": True}))
+        assert page["step_id"] == "shared_battery"
+        field = next(iter(page["data_schema"].schema))
+        assert (field.default() if default else field.default) == (default or flow_mod.vol.UNDEFINED)
+        page = asyncio.run(flow.async_step_shared_battery({"pack_count": 5}))
+        assert page["step_id"] == "inputs" and "pack_count" not in page["data_schema"].schema
+        for _ in range(2):
+            page = asyncio.run(flow.async_step_inputs({"array_names": "A"}))
+        assert page["step_id"] == "temperatures" and flow._opts["pack_count"] == 5
+        assert all("pack_count" not in i for i in flow._opts["pv_inputs"])

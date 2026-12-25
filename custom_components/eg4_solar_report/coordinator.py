@@ -269,7 +269,8 @@ class ReportManager:
         data, opts = self.entry.data, self.entry.options
         pv_inputs = pv_inputs_for(data, opts)
         pack_count = int(opts.get(CONF_PACK_COUNT) or data.get(CONF_PACK_COUNT, 0))
-        if not all(i[CONF_PACK_COUNT] for i in pv_inputs):
+        separate = option_or_data(opts, data, CONF_SHARED_BATTERY) is False and len(pv_inputs) > 1
+        if separate and not all(i[CONF_PACK_COUNT] for i in pv_inputs):
             # Not asked yet: use what EG4 Web Monitor sees, if it adds up to the total
             seen = [(ha_eg4.battery_bank(self.hass, s) or {}).get("packs") for s in data.get(CONF_INVERTERS, [])]
             if len(seen) == len(pv_inputs) and all(seen) and sum(seen) == pack_count:

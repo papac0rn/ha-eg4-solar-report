@@ -286,8 +286,10 @@ def _backup_energy(log: Log, idx: Sequence[int], off: Sequence[bool]) -> float:
     """kWh the backup output gave the house on one day while off grid, or while nothing was logged."""
     total = last = 0.0
     before: int | None = None
-    for i in idx:
-        v = log.f("eEpsDay")[i]
+    counter = log.f("eEpsDay")
+    # Skip the samples that still hold yesterday's count
+    for i in idx[late_reset([counter[i] for i in idx], [log.t[i] for i in idx]) or 0:]:
+        v = counter[i]
         if v is None:
             continue
         since = log.t[before] if before is not None else datetime.combine(log.t[i].date(), datetime.min.time())
@@ -1382,7 +1384,7 @@ def rule_inverter_mppt_current(c: Ctx) -> Check:
                       + (f", {_strings(c, k)} strings in parallel" if _strings(c, k) > 1 else "")))
         if lim and top / lim > worst:
             worst, hit, strings = top / lim, f"MPPT{k + 1} · {name}", _strings(c, k)
-    if not limits:
+    if not any(limits):
         return Check("inverter_mppt_current", "ok", "No MPPT limits configured", facts=facts)
     if not facts:
         return Check("inverter_mppt_current", "no_data", "No data (PV voltage/power not logged)")

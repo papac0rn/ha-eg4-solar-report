@@ -396,3 +396,35 @@ def test_an_older_setup_takes_the_packs_that_home_assistant_sees(monkeypatch, se
     manager = coordinator.ReportManager(hass, SimpleNamespace(data=data, options={"data_source": "recorder", "temp_unit": "f"}, entry_id="x"))
     settings = manager._settings()
     assert settings["pack_count"] == total and [i["pack_count"] for i in settings["pv_inputs"]] == expected
+
+
+def _rows_of(report, text):
+    return [a for a in report["alarms"] if text in a["alarm"]]
+
+
+def test_the_same_alarm_at_other_times_shows_for_each_inverter():
+    def one(at, **over):
+        out = rows(maxDischgCurr=800, maxChgCurr=800)
+        for i in range(at, at + 20):
+            out[i].update(over)
+        return out
+    shared = {"shared_battery": True, "pack_count": 4, "pack_discharge_a": 200}
+    lost = {"maxDischgCurr": 600, "maxChgCurr": 600}
+    packs = _rows_of(build({A: one(50, **lost), B: one(150, **lost)}, **shared), "Packs")
+    assert [a["alarm"].split(":")[0] for a in packs] == ["Inverter 1", "Inverter 2"]
+    assert all(a["count"] == 1 and a["verdict"] == "act" for a in packs) and packs[0]["first"] != packs[1]["first"]
+    outage = {"vacr": 0, "fac": 0, "Status": "Battery Off Grid"}
+    grid = _rows_of(build({A: one(96, **outage), B: one(192, **outage)}), "Grid events")
+    assert [(a["alarm"], a["count"], a["first"][11:16]) for a in grid] == [
+        ("Inverter 1: Grid events", 1, "08:00"), ("Inverter 2: Grid events", 1, "16:00")]
+    # One outage that both saw, logged a little apart, is one row
+    both = {A: one(96, **outage), B: rows(shift_s=95)}
+    for i in range(96, 116):
+        both[B][i].update(outage)
+    assert [a["alarm"] for a in _rows_of(build(both), "Grid events")] == ["Grid events"]
+
+
+def test_no_alarm_row_contradicts_itself():
+    quiet = build({A: rows(), B: rows()[:120] + rows()[180:]})
+    for a in quiet["alarms"]:
+        assert bool(a["count"]) == (a["verdict"] != "ok"), a

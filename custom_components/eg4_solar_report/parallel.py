@@ -217,18 +217,34 @@ def _member_settings(settings: Mapping[str, Any], k: int, count: int, shared_bat
 
 def _alarm_rows(house: Ctx, ctxs: Sequence[Ctx], labels: Sequence[str], checks: Sequence[Check],
                 by_member: Sequence[Sequence[Check]], occ: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    """The alarm table. A row an inverter stands out on shows that inverter's own count and times, so they fit its colour."""
+    """The alarm table. One row for the house where the inverters agree, else one for each inverter that has something."""
     rows = analyzer.alarms(house, checks, occ)
     own = [analyzer.alarms(c, m, occ) for c, m in zip(ctxs, by_member)]
+    # The inverters log the same event a few minutes apart
+    slack = 2 * max(c.log.interval for c in (house, *ctxs))
     # Codes and BMS alarms (the first three) are already added up
-    for n in range(3, len(rows)):
-        kind = rows[n]["alarm"].split(" (")[0]
+    out = rows[:3]
+    for whole in rows[3:]:
+        kind = whole["alarm"].split(" (")[0]
         # An inverter without a known pack count has no pack row
         member = [(label, r) for label, table in zip(labels, own) for r in table if r["alarm"].split(" (")[0] == kind]
-        if len({(r["verdict"], r["count"]) for _label, r in member}) > 1:
-            label, worst = max(member, key=lambda x: (SEVERITY_ORDER[x[1]["verdict"]], x[1]["count"]))
-            rows[n] = {**worst, "alarm": f"{label}: {worst['alarm']}"}
-    return rows
+        found = [(label, r) for label, r in member if r["count"] or r["verdict"] != "ok"]
+        if not found or all(_same_alarm(whole, r, slack) for _label, r in member):
+            out.append(whole)
+        else:
+            out += [{**r, "alarm": f"{label}: {r['alarm']}"} for label, r in found]
+    return out
+
+
+def _same_alarm(a: dict[str, Any], b: dict[str, Any], slack_min: float) -> bool:
+    if (a["verdict"], a["count"]) != (b["verdict"], b["count"]):
+        return False
+    for key in ("first", "last"):
+        if (a[key] is None) != (b[key] is None):
+            return False
+        if a[key] and abs((datetime.fromisoformat(a[key]) - datetime.fromisoformat(b[key])).total_seconds()) > slack_min * 60:
+            return False
+    return True
 
 
 def _short_days(ctxs: Sequence[Ctx], labels: Sequence[str], days: Sequence[date]) -> list[Check]:

@@ -147,10 +147,13 @@ def pv_inputs_for(data, opts=None) -> list[dict[str, Any]]:
     out = []
     for k in range(max(len(data.get(CONF_INVERTERS) or []), 1)):
         own = stored[k] if k < len(stored) else {}
+        own_names = list(own.get(CONF_ARRAY_NAMES) or names)
+        # The one list of limits only fits an inverter with as many inputs
+        shared_limits = limits if len(limits) == len(own_names) or not own else []
         out.append({
-            CONF_ARRAY_NAMES: list(own.get(CONF_ARRAY_NAMES) or names),
+            CONF_ARRAY_NAMES: own_names,
             CONF_STRINGS: [int(n) for n in own.get(CONF_STRINGS) or []],
-            CONF_MPPT_LIMITS_A: list(own.get(CONF_MPPT_LIMITS_A, limits)),
+            CONF_MPPT_LIMITS_A: list(own.get(CONF_MPPT_LIMITS_A, shared_limits)),
             CONF_PACK_COUNT: int(own.get(CONF_PACK_COUNT) or 0) or None,
         })
     return out

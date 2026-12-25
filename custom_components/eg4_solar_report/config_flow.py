@@ -137,11 +137,12 @@ def _read_inputs(user_input: dict[str, Any]) -> tuple[dict[str, Any], dict[str, 
     names = _split_csv(user_input[CONF_ARRAY_NAMES])
     strings = _split_csv(user_input.get(CONF_STRINGS, ""))
     limits = _split_csv(user_input.get(CONF_MPPT_LIMITS_A, ""))
-    errors = {}
+    # The other fields go by the names, so those come first
     if not names:
-        errors[CONF_ARRAY_NAMES] = "no_arrays"
-    elif len(names) > MAX_INPUTS:
-        errors[CONF_ARRAY_NAMES] = "too_many_arrays"
+        return {}, {CONF_ARRAY_NAMES: "no_arrays"}
+    if len(names) > MAX_INPUTS:
+        return {}, {CONF_ARRAY_NAMES: "too_many_arrays"}
+    errors = {}
     if strings and (len(strings) != len(names) or not all(s.isdecimal() and 1 <= int(s) <= 20 for s in strings)):
         errors[CONF_STRINGS] = "bad_strings"
     if limits and (len(limits) != len(names) or not all(_is_limit(v) for v in limits)):
@@ -615,6 +616,8 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
                     self._opts.pop(key, None)
             if self._opts.get(OPT_NOTIFY_SERVICE) == NOTIFY_NONE:
                 self._opts.pop(OPT_NOTIFY_SERVICE)
+            if self._separate_banks(self.config_entry.options) and not self._separate_banks(self._opts):
+                return await self.async_step_shared_battery()
             return await self.async_step_inputs()
 
         opts = self.config_entry.options
@@ -672,6 +675,16 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
             SelectSelectorConfig(options=["f", "c"], translation_key="temp_unit", mode=SelectSelectorMode.LIST)
         )
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema))
+
+    async def async_step_shared_battery(self, user_input: dict[str, Any] | None = None):
+        """The batteries were just changed from separate to shared: the count so far is of all the banks together."""
+        if user_input is not None:
+            self._opts[CONF_PACK_COUNT] = int(user_input[CONF_PACK_COUNT])
+            return await self.async_step_inputs()
+        seen = [(ha_eg4.battery_bank(self.hass, s) or {}).get("packs") for s in self.config_entry.data[CONF_INVERTERS]]
+        found = max((n for n in seen if n), default=None)
+        field = vol.Required(CONF_PACK_COUNT, default=found) if found else vol.Required(CONF_PACK_COUNT)
+        return self.async_show_form(step_id="shared_battery", data_schema=vol.Schema({field: _number(1, 64, 1)}))
 
     async def async_step_inputs(self, user_input: dict[str, Any] | None = None):
         """The solar inputs, one page per inverter."""
