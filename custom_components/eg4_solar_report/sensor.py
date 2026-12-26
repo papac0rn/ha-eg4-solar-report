@@ -30,7 +30,7 @@ class ReportSensor(ReportEntity, SensorEntity):
     _unrecorded_attributes = frozenset(
         {
             "detail", "chips", "stats", "daily", "totals", "findings", "checks", "actions", "series",
-            "array_names", "array_labels", "alarms", "temperatures", "mppt", "codes", "thresholds", "backup", "cycles",
+            "array_names", "array_labels", "alarms", "temperatures", "mppt", "codes", "thresholds", "backup", "cycles", "rates",
         }
     )
 
@@ -76,6 +76,7 @@ class ReportSensor(ReportEntity, SensorEntity):
             "codes": report.get("codes", []),
             "counts": report.get("counts"),
             "chips": report.get("chips", []),
+            "rates": report.get("rates"),
             "stats": report.get("stats", []),
             "daily": report.get("daily", []),
             "totals": report.get("totals", {}),

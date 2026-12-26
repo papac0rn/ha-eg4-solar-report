@@ -132,7 +132,7 @@ def test_configure_pages(flow_mod, monkeypatch):
     monkeypatch.setattr(flow_mod.Eg4SolarReportOptionsFlow, "config_entry", entry, raising=False)
     flow = flow_mod.Eg4SolarReportOptionsFlow()
     flow.async_show_form = lambda **kw: kw
-    page = asyncio.run(flow.async_step_init({"notify_service": "none", "temp_unit": "f"}))
+    page = asyncio.run(flow.async_step_settings({"notify_service": "none", "temp_unit": "f"}))
     assert page["step_id"] == "inputs" and "notify_service" not in flow._opts
     assert page["data_schema"]({}) == {"array_names": "South, West"}
     page = asyncio.run(flow.async_step_inputs({"array_names": "A, B", "strings_per_input": "2, 2"}))
@@ -149,7 +149,7 @@ def test_configure_can_empty_optional_fields_and_asks_packs_per_bank(flow_mod, m
     monkeypatch.setattr(flow_mod.ha_eg4, "battery_bank", lambda _h, _s: None)
     flow = flow_mod.Eg4SolarReportOptionsFlow()
     flow.hass, flow.async_show_form = _hass(), lambda **kw: kw
-    page = asyncio.run(flow.async_step_init({"notify_service": "none", "temp_unit": "f"}))
+    page = asyncio.run(flow.async_step_settings({"notify_service": "none", "temp_unit": "f"}))
     assert not kept.keys() & flow._opts.keys()
     assert page["data_schema"]({})["pack_count"] == 3
     page = asyncio.run(flow.async_step_inputs({"array_names": "A", "pack_count": 4}))
@@ -200,7 +200,7 @@ def test_changing_to_a_shared_battery_asks_its_packs(flow_mod, monkeypatch):
         monkeypatch.setattr(flow_mod.ha_eg4, "battery_bank", lambda _h, _s, seen=seen: seen)
         flow = flow_mod.Eg4SolarReportOptionsFlow()
         flow.hass, flow.async_show_form = _hass(), lambda **kw: kw
-        page = asyncio.run(flow.async_step_init({"notify_service": "none", "temp_unit": "f", "shared_battery": True}))
+        page = asyncio.run(flow.async_step_settings({"notify_service": "none", "temp_unit": "f", "shared_battery": True}))
         assert page["step_id"] == "shared_battery"
         field = next(iter(page["data_schema"].schema))
         assert (field.default() if default else field.default) == (default or flow_mod.vol.UNDEFINED)

@@ -10,8 +10,8 @@ It reads your EG4 inverter's own log, either from the **EG4 Monitor Center** (th
 website) or from the history already in your Home Assistant. It runs **22 checks** on it, and tells you **Healthy**, **Watch** or **Act**, with what it found and what to do
 about it. It works on today or on the last 7 days, runs on a schedule if you want, and can run itself after a power outage.
 
-> **This is a test version (0.3.0-beta.5)** that adds parallel inverters, the 12000XP and FlexBOSS 18, and setup without an
-> EG4 login. It was built from real FlexBOSS 21 logs. Parallel systems, the FlexBOSS 18 and the 12000XP have only been tried
+> **This is a test version (0.3.0-beta.6)** that adds parallel inverters, the 12000XP and FlexBOSS 18, setup without an
+> EG4 login, and time-of-use electricity rates. It was built from real FlexBOSS 21 logs. Parallel systems, the FlexBOSS 18 and the 12000XP have only been tried
 > with made-up data, so compare the numbers with EG4's app. Please [open an issue](https://github.com/papac0rn/ha-eg4-solar-report/issues) if something looks wrong.
 
 ![The Solar Report page: verdict, readouts, alarm and temperature panels, findings](images/report-top.png)
@@ -41,7 +41,7 @@ if it comes up on three days in a month, the report says so and lists the dates.
 
 ## Install (about 10 minutes)
 
-**You need:** Home Assistant with [HACS](https://hacs.xyz/docs/use/download/download/) installed, and the email and
+**You need:** Home Assistant 2025.7 or newer with [HACS](https://hacs.xyz/docs/use/download/download/) installed, and the email and
 password you use for the [EG4 Monitor Center](https://monitor.eg4electronics.com) website.
 
 1. **Add it to HACS.** Click the **Open your Home Assistant instance** button at the top of this page, then **Add**.
@@ -83,6 +83,34 @@ the bank is then counted once.
   measures an input as a whole, so the report can't show the strings separately.
 - If one inverter has no data for a day, the report says so, because that day's totals are too low.
 - With a GridBOSS, compare import and house load with EG4's app. That combination hasn't been checked.
+
+## Time-of-use rates
+
+If your electricity costs less at night or more in the evening, turn on **My price changes with the time of day** during
+setup, or later under **Configure → Electricity prices**. Then add the rates from your utility's plan:
+
+- Each rate has a name, a price and hours, and can be limited to weekdays, weekends or certain months. Hours you don't add
+  cost your normal import rate.
+- Example: an import rate of $0.30, plus a rate called Off-peak at $0.08 from 11 PM until 7 AM.
+- A rate with two blocks of hours goes in twice. Where two rates overlap, the one higher in the list counts.
+- Pick the holidays your utility treats as a weekend, if it has any.
+- If exports earn a different amount at some hours, enter that with the rate. For net metering at the full price, enter the
+  same price for both.
+- The last page shows the whole plan in words, so you can compare it with your utility's page before saving.
+
+The report then has an **Electricity by rate** table: what the house used, what you bought, what it cost and what exports
+earned at each rate. **Value** compares the bill with what the same house load would have cost without the system, hour by
+hour. Charging the battery from the grid at night and using it in the evening therefore counts as savings. A report that ends while
+that power is still in the battery can show a value below zero.
+
+Good to know:
+
+- Seasons go by whole months. Fixed, demand and usage-tier charges aren't included, and exports are valued as they happen,
+  so a bill that nets a whole month can differ.
+- A new price also applies to older days if you run the report for them again.
+- The hours come from the clock in your data: your inverter's own clock with the EG4 log, or Home Assistant's with its history.
+  Check that the inverter's clock is right.
+- If nothing was logged for a while, that energy is shared out evenly over the gap, and the report says how much.
 
 ## Off-grid mode
 
@@ -148,7 +176,7 @@ against your own inverter settings.
 ## For dashboard builders and automations
 
 - `sensor.<station>_report`: state is `healthy`, `watch`, `act` or `error`. Its attributes hold the whole report:
-  `summary`, `chips`, `stats`, `mppt`, `alarms`, `temperatures`, `daily`, `totals`, `findings`, `checks`, `codes`,
+  `summary`, `chips`, `stats`, `rates`, `mppt`, `alarms`, `temperatures`, `daily`, `totals`, `findings`, `checks`, `codes`,
   `actions`.
 - `binary_sensor.<station>_action_needed`: on for Act or a failed run.
 - `select.<station>_report_period`, `date.<station>_report_end_date`, `button.<station>_generate_report`,

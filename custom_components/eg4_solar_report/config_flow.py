@@ -16,6 +16,8 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    ObjectSelector,
+    ObjectSelectorConfig,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -26,7 +28,7 @@ from homeassistant.helpers.selector import (
     TimeSelector,
 )
 
-from . import ha_eg4
+from . import ha_eg4, rates
 from .api import Eg4AuthError, Eg4Error, Eg4MonitorClient
 from .button import TARGET_NEW, TARGET_NONE, dashboard_choices
 from .const import (
@@ -55,10 +57,15 @@ from .const import (
     CONF_SERVICE_CHARGE,
     CONF_SHARED_BATTERY,
     CONF_SYSTEM_TYPE,
+    CONF_TIME_OF_USE,
+    CONF_TOU_HOLIDAYS,
+    CONF_TOU_OBSERVED,
+    CONF_TOU_RATES,
     CONF_USERNAME,
     CONF_UTILITY_NAME,
     DEFAULT_ARRAY_NAMES,
     MAX_INPUTS,
+    MAX_PRICE,
     DEFAULT_BATTERY_KWH,
     DEFAULT_CELL_V_MAX,
     DEFAULT_HV_ACT,
@@ -91,6 +98,7 @@ from .const import (
     OPT_WEEKLY_TIME,
     SERVERS,
     base_url_for,
+    option_or_data,
     pv_inputs_for,
     SEVERITY_ACT,
     SEVERITY_INFO,
@@ -222,7 +230,133 @@ def _guess_system_type(model: str) -> str:
     return next((stype for alias, stype in MODEL_ALIASES.items() if alias in compact), "Other")
 
 
-class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
+def _price_schema(shown: dict[str, Any]) -> dict[Any, Any]:
+    """The plain prices, and whether they change during the day."""
+    return {
+        vol.Required(CONF_IMPORT_RATE, default=shown.get(CONF_IMPORT_RATE) or 0.0): _number(0, MAX_PRICE, "any", "$/kWh"),
+        vol.Required(CONF_EXPORT_CREDIT, default=shown.get(CONF_EXPORT_CREDIT) or 0.0): _number(0, MAX_PRICE, "any", "$/kWh"),
+        vol.Required(CONF_TIME_OF_USE, default=bool(shown.get(CONF_TIME_OF_USE))): BooleanSelector(),
+    }
+
+
+def _choices(values: list[str], key: str, multiple: bool = False) -> SelectSelector:
+    return SelectSelector(SelectSelectorConfig(
+        options=values, translation_key=key, multiple=multiple, mode=SelectSelectorMode.DROPDOWN))
+
+
+def _rate_list() -> ObjectSelector:
+    """A list of rates, each edited in its own window. The labels are under selector.tou_rate in the translations."""
+    months = [SelectOptionDict(value=str(k), label=name) for k, name in enumerate(rates.MONTH_NAMES, 1)]
+    days = [SelectOptionDict(value=rates.DAYS_ALL, label="Every day"),
+            SelectOptionDict(value=rates.DAYS_WEEKDAYS, label="Weekdays"),
+            SelectOptionDict(value=rates.DAYS_WEEKENDS, label="Weekends (and the holidays you pick)")]
+
+    def plain(selector) -> dict[str, Any]:
+        # Home Assistant 2025.7 only takes the plain form inside a list
+        return selector.serialize()["selector"]
+
+    # No upper limit on the price here: a price typed in cents gets a message that says so
+    price = plain(_number(0, 10000, "any", "$/kWh"))
+    return ObjectSelector(ObjectSelectorConfig(
+        multiple=True, label_field="name", description_field="price", translation_key="tou_rate",
+        fields={
+            "name": {"required": True, "selector": plain(TextSelector())},
+            "price": {"required": True, "selector": price},
+            "start": {"required": True, "selector": plain(TimeSelector())},
+            "end": {"required": True, "selector": plain(TimeSelector())},
+            "days": {"selector": plain(SelectSelector(
+                SelectSelectorConfig(options=days, mode=SelectSelectorMode.DROPDOWN)))},
+            "months": {"selector": plain(SelectSelector(
+                SelectSelectorConfig(options=months, multiple=True, mode=SelectSelectorMode.DROPDOWN)))},
+            "credit": {"selector": price},
+        },
+    ))
+
+
+def _rate_error(rate: dict[str, Any]) -> str | None:
+    """What is wrong with one typed rate. Home Assistant before 2025.11 doesn't check the fields inside a list."""
+    try:
+        price, credit = rates.amount(rate.get("price")), rates.amount(rate.get("credit"))
+        rates.minutes(rate["start"]), rates.minutes(rate["end"])
+    except (KeyError, TypeError, ValueError):
+        return "rate_incomplete"
+    if price is None or not str(rate.get("name") or "").strip():
+        return "rate_incomplete"
+    if min(price, credit or 0) < 0:
+        return "price_below_zero"
+    return "price_in_cents" if max(price, credit or 0) > MAX_PRICE else None
+
+
+class _RatePages:
+    """The time-of-use pages, the same in setup and in Configure."""
+
+    def _rate_store(self) -> dict[str, Any]:
+        """Where the answers go."""
+        raise NotImplementedError
+
+    def _rate_value(self, key: str) -> Any:
+        return self._rate_store().get(key)
+
+    async def _async_rates_done(self):
+        raise NotImplementedError
+
+    def _prices(self, typed: dict[str, Any]) -> rates.Prices:
+        return rates.Prices(self._rate_value(CONF_IMPORT_RATE) or 0, self._rate_value(CONF_EXPORT_CREDIT) or 0,
+                            typed[CONF_TOU_RATES], typed[CONF_TOU_HOLIDAYS], typed[CONF_TOU_OBSERVED])
+
+    async def async_step_tou(self, user_input: dict[str, Any] | None = None):
+        """The rates, and which holidays count as a weekend."""
+        errors: dict[str, str] = {}
+        unused = ""
+        shown = user_input if user_input is not None else {
+            key: self._rate_value(key) for key in (CONF_TOU_RATES, CONF_TOU_HOLIDAYS, CONF_TOU_OBSERVED)
+        }
+        # An emptied list is missing from what the page sends
+        shown = {CONF_TOU_RATES: shown.get(CONF_TOU_RATES) or [], CONF_TOU_HOLIDAYS: shown.get(CONF_TOU_HOLIDAYS) or [],
+                 CONF_TOU_OBSERVED: shown.get(CONF_TOU_OBSERVED) or rates.OBSERVED_NONE}
+        if user_input is not None:
+            listed = shown[CONF_TOU_RATES]
+            if not listed:
+                # An empty list is one price all day
+                self._rate_store().update({**shown, CONF_TIME_OF_USE: False})
+                return await self._async_rates_done()
+            if wrong := next(filter(None, map(_rate_error, listed)), None):
+                errors[CONF_TOU_RATES] = wrong
+            elif hidden := self._prices(shown).never_used():
+                errors[CONF_TOU_RATES] = "rate_never_used"
+                unused = ", ".join(hidden)
+            else:
+                self._rate_store().update(shown)
+                return await self.async_step_tou_check()
+        return self.async_show_form(
+            step_id="tou",
+            description_placeholders={
+                "price": rates.cents(self._rate_value(CONF_IMPORT_RATE) or 0),
+                "unused": unused,
+            },
+            data_schema=vol.Schema({
+                vol.Optional(CONF_TOU_RATES, description={"suggested_value": shown[CONF_TOU_RATES]}): _rate_list(),
+                vol.Optional(CONF_TOU_HOLIDAYS, description={"suggested_value": shown[CONF_TOU_HOLIDAYS]}):
+                    _choices(rates.HOLIDAYS, "tou_holiday", multiple=True),
+                vol.Required(CONF_TOU_OBSERVED, default=shown[CONF_TOU_OBSERVED]):
+                    _choices(rates.OBSERVED_CHOICES, "tou_observed"),
+            }),
+            errors=errors,
+        )
+
+    async def async_step_tou_check(self, user_input: dict[str, Any] | None = None):
+        """The plan in words, so a wrong hour or month is seen before it is saved."""
+        store = self._rate_store()
+        return self.async_show_menu(
+            step_id="tou_check", menu_options=["tou_done", "tou"],
+            description_placeholders={"plan": self._prices(store).describe()},
+        )
+
+    async def async_step_tou_done(self, user_input: dict[str, Any] | None = None):
+        return await self._async_rates_done()
+
+
+class Eg4SolarReportConfigFlow(_RatePages, ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     def __init__(self) -> None:
@@ -515,14 +649,13 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
         """Step 5: grid and rates."""
         if user_input is not None:
             self._data.update(user_input)
-            return await self.async_step_location()
+            return await (self.async_step_tou() if user_input[CONF_TIME_OF_USE] else self.async_step_location())
 
         return self.async_show_form(
             step_id="grid",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_IMPORT_RATE, default=0.12): _number(0, 5, "any", "$/kWh"),
-                    vol.Required(CONF_EXPORT_CREDIT, default=0.0): _number(0, 5, "any", "$/kWh"),
+                    **_price_schema({CONF_IMPORT_RATE: 0.12}),
                     vol.Required(CONF_SERVICE_CHARGE, default=0.0): _number(0, 1000, 0.01, "$/month"),
                     vol.Optional(CONF_UTILITY_NAME): str,
                     vol.Required(CONF_NOMINAL_VOLTAGE, default=DEFAULT_NOMINAL_VOLTAGE): _number(100, 480, 1, "V"),
@@ -531,6 +664,13 @@ class Eg4SolarReportConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
             ),
         )
+
+    def _rate_store(self) -> dict[str, Any]:
+        return self._data
+
+    async def _async_rates_done(self):
+        return await self.async_step_location()
+
     async def async_step_location(self, user_input: dict[str, Any] | None = None):
         """Last step: where the report goes. A new dashboard, a tab on an existing one, or nowhere."""
         if user_input is not None:
@@ -595,8 +735,8 @@ def _from_unit(value: float, unit: str) -> float:
     return round((value - 32) * 5 / 9, 1) if unit == "F" else value
 
 
-class Eg4SolarReportOptionsFlow(OptionsFlow):
-    """Report settings and system facts, each inverter's solar inputs, then temperature thresholds in the chosen unit."""
+class Eg4SolarReportOptionsFlow(_RatePages, OptionsFlow):
+    """Either the electricity prices, or the report settings: system facts, each inverter's solar inputs, then temperature thresholds in the chosen unit."""
 
     def __init__(self) -> None:
         self._opts: dict[str, Any] = {}
@@ -608,6 +748,26 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
             CONF_SHARED_BATTERY, data.get(CONF_SHARED_BATTERY, True)) is False
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
+        return self.async_show_menu(step_id="init", menu_options=["settings", "prices"])
+
+    def _rate_store(self) -> dict[str, Any]:
+        return self._opts
+
+    def _rate_value(self, key: str) -> Any:
+        return option_or_data(self._opts, self.config_entry.data, key)
+
+    async def _async_rates_done(self):
+        return self.async_create_entry(data=self._opts)
+
+    async def async_step_prices(self, user_input: dict[str, Any] | None = None):
+        """What electricity costs. Nothing else is asked, because prices change more often than the rest."""
+        self._opts = {**self.config_entry.options, **(user_input or {})}
+        if user_input is not None:
+            return await (self.async_step_tou() if user_input[CONF_TIME_OF_USE] else self._async_rates_done())
+        shown = {key: self._rate_value(key) for key in (CONF_IMPORT_RATE, CONF_EXPORT_CREDIT, CONF_TIME_OF_USE)}
+        return self.async_show_form(step_id="prices", data_schema=vol.Schema(_price_schema(shown)))
+
+    async def async_step_settings(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:
             self._opts = {**self.config_entry.options, **user_input}
             # An emptied field is missing from what the page sends
@@ -674,7 +834,7 @@ class Eg4SolarReportOptionsFlow(OptionsFlow):
         schema[vol.Required(OPT_TEMP_UNIT, default=opts.get(OPT_TEMP_UNIT, _default_unit(self.hass)))] = SelectSelector(
             SelectSelectorConfig(options=["f", "c"], translation_key="temp_unit", mode=SelectSelectorMode.LIST)
         )
-        return self.async_show_form(step_id="init", data_schema=vol.Schema(schema))
+        return self.async_show_form(step_id="settings", data_schema=vol.Schema(schema))
 
     async def async_step_shared_battery(self, user_input: dict[str, Any] | None = None):
         """The batteries were just changed from separate to shared: the count so far is of all the banks together."""

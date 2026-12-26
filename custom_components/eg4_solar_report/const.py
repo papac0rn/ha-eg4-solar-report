@@ -45,6 +45,11 @@ CONF_PV_MAX_V = "pv_max_v"
 CONF_OUTPUT_CEILING_KW = "output_ceiling_kw"
 CONF_IMPORT_RATE = "import_rate"
 CONF_EXPORT_CREDIT = "export_credit"
+CONF_TIME_OF_USE = "time_of_use"  # on = the import rate is only for the hours not in the list below
+CONF_TOU_RATES = "tou_rates"  # [{name, price, start, end, days, months, credit}], first match counts
+CONF_TOU_HOLIDAYS = "tou_holidays"
+CONF_TOU_OBSERVED = "tou_observed"
+MAX_PRICE = 5  # $/kWh; anything above was typed in cents
 CONF_NOMINAL_VOLTAGE = "nominal_voltage"
 CONF_HV_WATCH = "hv_watch"
 CONF_HV_ACT = "hv_act"

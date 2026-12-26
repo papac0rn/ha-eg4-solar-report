@@ -90,6 +90,14 @@ def _cards(registry: er.EntityRegistry, entry_id: str) -> list[dict[str, Any]]:
         "<td>{{ t.import }}</td><td></td><td></td></tr>{% endif %}</table>",
         "Day by day, kWh",
     )
+    rates = _md(
+        "{% set r = " + a + "'rates') %}{% if r %}<table><tr><th>Rate</th><th>Price</th><th>House used</th><th>Bought</th>"
+        "<th>Cost</th><th>Exported</th><th>Earned</th></tr>{% for x in r.rows %}<tr><td>{{ x.name }}</td>"
+        "<td>{{ x.price_text }}</td><td>{{ x.load }}</td><td>{{ x.import }}</td><td>${{ '%.2f' | format(x.cost) }}</td>"
+        "<td>{{ x.export }}</td><td>${{ '%.2f' | format(x.earned) }}</td></tr>{% endfor %}</table>"
+        "{% else %}One price all day.{% endif %}",
+        "Electricity by rate, kWh",
+    )
     findings = _md(
         PILL + "{% for f in " + a + "'findings') or [] %}**{{ p.get(f.severity, '⚪') }} {{ f.title }}** · {{ f.group }}\n\n"
         "{{ f.detail }}\n\n{% if f.action and f.action != 'None.' %}_What to do:_ {{ f.action }}\n\n{% endif %}"
@@ -110,7 +118,7 @@ def _cards(registry: er.EntityRegistry, entry_id: str) -> list[dict[str, Any]]:
          "name": TITLES[key], "show_name": False, "show_state": False}
         for key in CHARTS
     ]
-    return [verdict, controls, stats, alarms, temps, daily, findings, *charts, actions, checks]
+    return [verdict, controls, stats, alarms, temps, daily, rates, findings, *charts, actions, checks]
 
 
 VIEW_PATH = "solar-report"

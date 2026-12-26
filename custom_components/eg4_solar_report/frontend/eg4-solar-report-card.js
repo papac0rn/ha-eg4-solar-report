@@ -235,6 +235,18 @@ class Eg4SolarReportCard extends HTMLElement {
         <td>${esc(a.totals.h_over)}</td><td>${esc(a.totals.clip_min)}</td></tr>` : ""}
       </table></div></section>`;
 
+    // Only with time-of-use rates set up
+    const money = (v) => `$${Number(v || 0).toFixed(2)}`;
+    const r = a.rates;
+    const rates = r ? `<section><h2>Electricity by rate</h2><div class="tbl"><table>
+      <tr><th>Rate</th><th>Price</th><th>House used</th><th>Bought</th><th>Cost</th><th>Exported</th><th>Earned</th></tr>
+      ${(r.rows || []).map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.price_text)}</td><td>${esc(x.load)} kWh</td>
+        <td>${esc(x.import)} kWh</td><td>${money(x.cost)}</td><td>${esc(x.export)} kWh</td><td>${money(x.earned)}</td></tr>`).join("")}
+      <tr class="tot"><td>Total</td><td></td><td>${esc(r.load)} kWh</td><td>${esc(r.import)} kWh</td><td>${money(r.cost)}</td>
+        <td>${esc(r.export)} kWh</td><td>${money(r.earned)}</td></tr>
+      </table></div><p class="note">Bought can be more than the house used when the battery charges from the grid. Fixed, demand and usage-tier charges are left out.${
+        r.spread_kwh ? ` ${esc(r.spread_kwh)} kWh passed the meter while nothing was logged, so its hours are estimated.` : ""}</p></section>` : "";
+
     const findings = `<section><h2>Findings</h2><div class="ledger">${(a.findings || []).map((f) => `
       <div class="row"><span class="pill p-${esc(f.severity)}">${esc(f.group === "Note" ? "Note" : SEV[f.severity] || f.severity)}</span>
         <div class="t">${esc(f.title)}</div>
@@ -256,7 +268,7 @@ class Eg4SolarReportCard extends HTMLElement {
     const footer = `<footer>Generated ${esc(gen)}${a.trigger ? ` · ${esc(a.trigger)}` : ""}. From ${a.data_source === "recorder" ? "your Home Assistant history" : "your inverter's Monitor Center log"}; energy figures are the inverter's day counters.</footer>`;
 
     root.innerHTML = `<style>${CSS}</style><div class="page"><div class="wrap">
-      ${header}${verdictHtml}${stats}<div class="two">${alarms}${temps}</div>${findings}${charts}${daily}${checks}${footer}
+      ${header}${verdictHtml}${stats}<div class="two">${alarms}${temps}</div>${findings}${rates}${charts}${daily}${checks}${footer}
       </div></div>`;
     this._wire();
   }

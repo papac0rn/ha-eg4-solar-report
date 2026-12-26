@@ -10,6 +10,7 @@ Report shape (the sensor attributes and the dashboard read these keys):
 - counts {ok, info, watch, act} over the 22 checks
 - checks: every check as {id, group, check, result, status}
 - findings: the checks that aren't OK, then notes, as {id, group, severity, title, detail, action, facts}
+- rates: energy and money per electricity rate, or None when the price is the same all day
 - stats: the stat grid; daily: the day-by-day table; totals: the table's total row
 - actions: the numbered "What to do" list
 - series: downsampled chart data (the full-resolution copy goes to the charts only)
@@ -20,11 +21,12 @@ import math
 import statistics
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from . import codes
 from .const import ANSI_SERVICE_LIMIT_V, ASSUMED_TRIP_V, HV_WATCH_MARGIN_V, TEMP_THRESHOLDS
 from .gridprot import stage_text
+from .rates import Prices, Rate, cents
 
 SEVERITY_ORDER = {"no_data": -1, "ok": 0, "info": 1, "watch": 2, "act": 3}
 
@@ -282,9 +284,13 @@ def _grid_present(ctx: Ctx, vacr: Sequence[float | None], freq: Sequence[float |
     return ok
 
 
-def _backup_energy(log: Log, idx: Sequence[int], off: Sequence[bool]) -> float:
+# Energy that arrived between two moments: (from, to, kWh)
+Step = tuple[datetime, datetime, float]
+
+
+def _backup_steps(log: Log, idx: Sequence[int], off: Sequence[bool]) -> Iterator[Step]:
     """kWh the backup output gave the house on one day while off grid, or while nothing was logged."""
-    total = last = 0.0
+    last = 0.0
     before: int | None = None
     counter = log.f("eEpsDay")
     # Skip the samples that still hold yesterday's count
@@ -295,9 +301,12 @@ def _backup_energy(log: Log, idx: Sequence[int], off: Sequence[bool]) -> float:
         since = log.t[before] if before is not None else datetime.combine(log.t[i].date(), datetime.min.time())
         gap = (log.t[i] - since).total_seconds() / 60 > RECONNECT_MAX_MIN
         if v > last and (off[i] or (before is not None and off[before]) or gap):
-            total += v - last
+            yield since, log.t[i], v - last
         last, before = max(last, v), i
-    return total
+
+
+def _backup_energy(log: Log, idx: Sequence[int], off: Sequence[bool]) -> float:
+    return sum(kwh for _a, _b, kwh in _backup_steps(log, idx, off))
 
 
 # Small helpers
@@ -416,6 +425,9 @@ class Ctx:
     pv_kw: list[float | None] = field(default_factory=list)
     export_kw: list[float | None] = field(default_factory=list)
     import_kw: list[float | None] = field(default_factory=list)
+    prices: Prices = field(default_factory=lambda: Prices(0, 0))
+    # A parallel system's inverters, each with its own log
+    members: list[Ctx] = field(default_factory=list)
     nominal_v: float = 240.0
     nominal_f: float = 60.0
     hv_watch: float = float(ASSUMED_TRIP_V - HV_WATCH_MARGIN_V)
@@ -483,8 +495,121 @@ def late_reset(values: Sequence[float | None], times: Sequence[datetime]) -> int
     return found
 
 
+def _counter_steps(values: Sequence[float | None], times: Sequence[datetime]) -> Iterator[Step]:
+    """A day counter's rises, from midnight on. They add up to _day_total."""
+    top, since = 0.0, datetime.combine(times[0].date(), datetime.min.time())
+    first = late_reset(values, times) or 0
+    for v, t in zip(values[first:], times[first:]):
+        if v is None:
+            continue
+        if v > top:
+            yield since, t, v - top
+            top = v
+        since = t
+
+
+@dataclass
+class RateUse:
+    """Energy that fell under one rate."""
+
+    load: float = 0.0
+    bought: float = 0.0
+    sold: float = 0.0
+
+
+def _use_by_rate(c: Ctx) -> tuple[dict[Rate, RateUse], float]:
+    """House load, import and export per rate, and how much import and export had to be spread over a logger gap.
+
+    Taken from the day counters like the daily table, so the energy adds up to the same totals. Each rise is placed
+    between the two samples around it. In a parallel system every inverter's own log is used: an inverter that
+    was silent for a while then doesn't drop hours of energy into one sample of the house total. Only the backup output
+    comes from the house log, because whether it counts is decided there for the daily table too.
+    """
+    use = {rate: RateUse() for rate in c.prices.rates}
+    spread = 0.0
+
+    def place(steps: Iterable[Step], what: str, factor: float = 1.0, gap_min: float | None = None) -> None:
+        nonlocal spread
+        for a, b, kwh in steps:
+            parts = list(c.prices.split(a, b))
+            for rate, share in parts:
+                setattr(use[rate], what, getattr(use[rate], what) + kwh * share * factor)
+            if gap_min and (b - a).total_seconds() / 60 > gap_min and len({rate for rate, _share in parts}) > 1:
+                spread += kwh
+
+    before = dict.fromkeys(use, 0.0)
+    for d in c.days:
+        logs = [(m.log, m.day_idx[d]) for m in c.members or [c] if d in m.day_idx]
+
+        def steps(col: str, log: Log, idx: Sequence[int]) -> list[Step]:
+            return list(_counter_steps([log.f(col)[i] for i in idx], [log.t[i] for i in idx]))
+
+        def day_total(col: str) -> float:
+            return sum(kwh for log, idx in logs for _a, _b, kwh in steps(col, log, idx))
+
+        # The same sum as the daily table: what the inverter gave, plus import, minus export and grid charging
+        charged = day_total("eRecDay")
+        rec = min(day_total("eToUserDay") / charged, 1.0) if charged else 0.0
+        for log, idx in logs:
+            gap = 3 * log.interval
+            bought, sold = steps("eToUserDay", log, idx), steps("eToGridDay", log, idx)
+            place(bought, "bought", gap_min=gap)
+            place(sold, "sold", gap_min=gap)
+            place(bought, "load")
+            place(sold, "load", -1.0)
+            if is_off_grid(c.settings):
+                for col, sign in (("ePv1Day", 1.0), ("ePv2Day", 1.0), ("ePv3Day", 1.0), ("eDisChgDay", 1.0), ("eChgDay", -1.0)):
+                    place(steps(col, log, idx), "load", sign)
+            else:
+                place(steps("eInvDay", log, idx), "load")
+                place(steps("eRecDay", log, idx), "load", -rec)
+        if not is_off_grid(c.settings):
+            place(_backup_steps(c.log, c.day_idx[d], _running_off_grid(c.log)), "load")
+        # Battery losses can leave a rate below zero. Nobody uses less than nothing, so take that off the other rates;
+        # the day still adds up to the daily table
+        today = {rate: u.load - before[rate] for rate, u in use.items()}
+        used = sum(v for v in today.values() if v > 0)
+        share = max(sum(today.values()), 0.0) / used if used else 0.0
+        for rate, u in use.items():
+            before[rate] = u.load = before[rate] + max(today[rate], 0.0) * share
+    return use, spread
+
+
+def rate_table(c: Ctx) -> dict[str, Any] | None:
+    """What each rate cost and earned.
+
+    `avoided` is what the house load would have cost without the system, minus what was really bought. It counts cheap
+    power stored for dearer hours, and is below zero while that power is still in the battery.
+    """
+    if not c.prices.time_of_use:
+        return None
+    use, spread = _use_by_rate(c)
+    rows = []
+    for rate, u in use.items():
+        if max(u.load, u.bought, u.sold) < 0.05:
+            continue
+        rows.append({
+            "name": rate.name, "price": rate.price, "credit": rate.credit, "price_text": cents(rate.price),
+            "credit_text": cents(rate.credit), "load": round(u.load, 1), "import": round(u.bought, 1),
+            "export": round(u.sold, 1), "cost": round(u.bought * rate.price, 2), "earned": round(u.sold * rate.credit, 2),
+        })
+    cost = sum(u.bought * rate.price for rate, u in use.items())
+    without = sum(u.load * rate.price for rate, u in use.items())
+    return {
+        "rows": sorted(rows, key=lambda r: -r["price"]),
+        "cost": round(cost, 2),
+        "earned": round(sum(u.sold * rate.credit for rate, u in use.items()), 2),
+        "avoided": round(without - cost, 2),
+        "without": round(without, 2),
+        "import": round(sum(u.bought for u in use.values()), 1),
+        "export": round(sum(u.sold for u in use.values()), 1),
+        "load": round(sum(u.load for u in use.values()), 1),
+        "spread_kwh": round(spread, 1),
+    }
+
+
 def _build_ctx(log: Log, settings: dict[str, Any], start: date, end: date) -> Ctx:
-    ctx = Ctx(log=log, settings=settings, start=start, end=end)
+    ctx = Ctx(log=log, settings=settings, start=start, end=end, prices=Prices.from_settings(settings))
     t = log.t
     for i, ts in enumerate(t):
         ctx.day_idx.setdefault(ts.date(), []).append(i)
@@ -1061,48 +1186,63 @@ def rule_battery_grid_carrying_load(c: Ctx) -> Check:
         if minutes < 10:
             continue
         # Only what the load itself took: the grid may be charging the battery at the same time
-        bought = sum(min(c.import_kw[i] or 0, load[i] or 0) for i in range(a, b + 1)) * log.interval / 60
+        each = [min(c.import_kw[i] or 0, load[i] or 0) * log.interval / 60 for i in range(a, b + 1)]
+        bought = sum(each)
+        cost = sum(kwh * c.prices.at(log.t[i]).price for i, kwh in zip(range(a, b + 1), each))
+        # Buying at the cheapest hours and keeping the battery for the others is what a time-of-use plan is for
+        dear = [(kwh, kwh * c.prices.at(log.t[i]).price) for i, kwh in zip(range(a, b + 1), each)
+                if not c.prices.is_cheap(log.t[i])]
+        dear_kwh = sum(kwh for kwh, _cost in dear)
         batt = max((dis[i] or 0) for i in range(a, b + 1))
         socs = _vals(soc[i] for i in range(a, b + 1))
         blocks.append({
             "start": log.t[a], "end": log.t[b], "peak": max(load[i] or 0 for i in range(a, b + 1)),
-            "bought": bought, "battery_kw": batt, "soc": min(socs) if socs else None,
-            "spare": min(max(min(socs) - c.soc_floor, 0) / 100 * c.battery_kwh, bought)
+            "bought": bought, "cost": cost, "battery_kw": batt,
+            "cheap": not dear, "dear": dear_kwh, "dear_cost": sum(cost for _kwh, cost in dear),
+            "soc": min(socs) if socs else None,
+            "above_floor": max(min(socs) - c.soc_floor, 0) / 100 * c.battery_kwh
             if socs and c.soc_floor is not None and c.battery_kwh else None,
         })
     if not blocks:
         return Check("battery_grid_carrying_load", "ok", "No large loads carried by the grid")
     bought = sum(b["bought"] for b in blocks)
-    held_out = all(b["battery_kw"] < 0.3 for b in blocks)
-    rate = float(c.settings.get("import_rate") or 0)
+    cost = sum(b["cost"] for b in blocks)
     facts = [(f"{_day(b['start'])} {_hm(b['start'])}-{_hm(b['end'])}",
               f"load up to {b['peak']:.1f} kW, battery at {b['soc']:.0f}%, {b['bought']:.1f} kWh bought"
               if b["soc"] is not None else f"load up to {b['peak']:.1f} kW, {b['bought']:.1f} kWh bought")
              for b in blocks]
-    result = f"{len(blocks)} period(s), {bought:.1f} kWh bought" + (f" (${bought * rate:.2f})" if rate else "")
-    summary = (f"{len(blocks)} load block(s) of 9 kW or more, about the draw of an EV charger. "
+    result = f"{len(blocks)} period(s), {bought:.1f} kWh bought" + (f" (${cost:.2f})" if cost else "")
+    dear_blocks = [b for b in blocks if not b["cheap"]]
+    dear = sum(b["dear"] for b in dear_blocks)
+    if dear <= 1.5 * len(dear_blocks):
+        if bought - dear > 1.5:
+            result += (", at the cheapest rate of the day" if dear < 0.05
+                       else f", all but {dear:.1f} kWh at the cheapest rate of the day")
+        return Check("battery_grid_carrying_load", "ok", result, facts=facts)
+    held_out = all(b["battery_kw"] < 0.3 for b in dear_blocks)
+    summary = (f"{len(dear_blocks)} load block(s) of 9 kW or more, about the draw of an EV charger. "
                + ("Battery discharge stayed at 0 W through all of them, so a solar-and-grid-only charging rule is working. "
                   if held_out else ""))
-    if bought <= 1.5 * len(blocks):
-        return Check("battery_grid_carrying_load", "ok", result, facts=facts)
     # The same stored energy can't cover two loads, so count each day's best block once
-    best: dict[date, float] = {}
-    for b in blocks:
-        if b["spare"] is not None:
-            best[b["start"].date()] = max(best.get(b["start"].date(), 0), b["spare"])
-    spare = sum(best.values())
-    if not best:
-        action = "None."
-    elif spare < 2:
-        summary += "The battery was already at or near its floor, so it had little to add. "
+    best: dict[date, tuple[float, float]] = {}
+    known = [b for b in dear_blocks if b["above_floor"] is not None]
+    for b in known:
+        give = min(b["above_floor"], b["dear"])
+        worth = give * b["dear_cost"] / b["dear"] if b["dear"] else 0.0
+        best[b["start"].date()] = max(best.get(b["start"].date(), (0.0, 0.0)), (worth, give))
+    spare, worth = sum(s for _w, s in best.values()), sum(w for w, _s in best.values())
+    if spare < 2:
+        if known and all(b["above_floor"] < 2 for b in known):
+            summary += "The battery was already at or near its floor, so it had little to add. "
         action = "None."
     else:
         action = (f"None, unless you'd rather let the battery help. It had up to {spare:.0f} kWh above its floor to give"
-                  + (f", worth about ${spare * rate:.2f} at your grid rate before the cost of refilling it." if rate else "."))
+                  + (f", worth about ${worth:.2f} at your grid rate before the cost of refilling it." if worth else "."))
     return Check(
         "battery_grid_carrying_load", "info", result,
         title="The grid carried big loads while the battery sat out",
-        detail=summary + f"The grid supplied {bought:.1f} kWh during them.",
+        detail=summary + f"The grid supplied {dear:.1f} kWh during them"
+        + (", not counting what was bought at the cheapest rate of the day." if bought - dear > 0.05 else "."),
         action=action,
         facts=facts,
     )
@@ -1342,7 +1482,8 @@ def rule_inverter_output_ceiling(c: Ctx) -> Check:
     peak = max(pinv_vals)
     if not days:
         return Check("inverter_output_ceiling", "ok", f"Peak output {peak:.1f} kW, under the {ceiling:g} kW ceiling")
-    rate = float(c.settings.get("export_credit") or 0)
+    rate = statistics.fmean(c.prices.at(t).credit for t, v in zip(c.log.t, c.log.kw("pinv"))
+                            if (v or 0) >= ceiling - 0.5)
     loss = 0.5 * len(days)
     result = f"At the {ceiling:g} kW ceiling about {_hours(total)} on {len(days)} day(s)"
     names = ", ".join(d["day"] for d in days)
@@ -2007,7 +2148,7 @@ def cycles_tile(c: Ctx) -> dict[str, str]:
     return {"label": "Battery cycles", "value": f"{cy['period']:.1f}", "sub": f"{chg:.0f} kWh in · {dis:.0f} out{life}"}
 
 
-def _stats(c: Ctx) -> list[dict[str, str]]:
+def _stats(c: Ctx, rates: dict[str, Any] | None = None) -> list[dict[str, str]]:
     log, daily = c.log, c.daily
     pv = sum(d["pv"] for d in daily)
     load = sum(d["load"] for d in daily)
@@ -2016,8 +2157,13 @@ def _stats(c: Ctx) -> list[dict[str, str]]:
     chg = sum(d["charge"] for d in daily)
     dis = sum(d["discharge"] for d in daily)
     best = max(daily, key=lambda d: d["pv"])
-    rate = float(c.settings.get("import_rate") or 0)
-    credit = float(c.settings.get("export_credit") or 0)
+    if rates:
+        cost, avoided, earned = rates["cost"], rates["avoided"], rates["earned"]
+        cost_text = f"≈ ${cost:.2f}, {cost / rates['import'] * 100:.1f}¢ on average" if rates["import"] else ""
+    else:
+        flat = c.prices.rates[-1]
+        avoided, earned = max(load - imp, 0) * flat.price, export * flat.credit
+        cost_text = f"≈ ${imp * flat.price:.2f} at {flat.price * 100:.1f}¢" if flat.price else ""
     stats = [{"label": "PV harvest", "value": f"{pv:.0f} kWh",
               "sub": f"best day {best['pv']:.1f} on {best['day']}" if len(daily) > 1 else f"peak {best['peak_kw']:.1f} kW"}]
     for k, name in enumerate(mppt_labels(c)):
@@ -2031,11 +2177,19 @@ def _stats(c: Ctx) -> list[dict[str, str]]:
     stats.append({"label": "Exported", "value": f"{export:.0f} kWh",
                   "sub": f"{export / pv * 100:.0f} % of harvest" if pv else ""})
     stats.append({"label": "Imported", "value": f"{imp:.1f} kWh",
-                  "sub": f"≈ ${imp * rate:.2f} at {rate * 100:.1f}¢" if rate else ""})
+                  "sub": cost_text})
     stats.append(self_sufficiency_tile(c))
-    avoided, credit_v = max(load - imp, 0) * rate, export * credit
-    stats.append({"label": "Value", "value": f"≈ ${avoided + credit_v:.0f}",
-                  "sub": f"${avoided:.0f} avoided + ${credit_v:.0f} export credit"})
+    value = avoided + earned
+    # "or 0", because Python writes a rounded -0.3 as "-0"
+    saved, credit = round(avoided) or 0, round(earned) or 0
+    if saved >= 0:
+        value_sub = f"${saved} avoided + ${credit} export credit"
+    elif credit:
+        value_sub = f"${credit} export credit − ${-saved} for grid power that went into the battery"
+    else:
+        value_sub = "grid power bought for the battery pays off when it is used"
+    stats.append({"label": "Value", "value": f"≈ {'−' if round(value) < 0 else ''}${abs(value):.0f}",
+                  "sub": value_sub})
     socs = _vals(log.f("SOC(%)"))
     stats.append(soc_tile(c))
     stats.append(backup_tile(c))
@@ -2224,6 +2378,7 @@ def assemble(
         "clip_min": sum(d["clip_min"] for d in c.daily),
     }
     full_series = _series(c)
+    rates = rate_table(c)
     alarm_rows = alarms(c, checks, occ) if alarm_rows is None else alarm_rows
     return {
         "verdict": verdict,
@@ -2251,7 +2406,8 @@ def assemble(
         "counts": counts,
         "checks": [x.table_row() for x in checks],
         "findings": [x.finding() for x in ordered] + [x.finding() for x in notes],
-        "stats": _stats(c),
+        "rates": rates,
+        "stats": _stats(c, rates),
         "daily": c.daily,
         "totals": totals,
         "actions": actions,

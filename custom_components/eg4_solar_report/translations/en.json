@@ -83,6 +83,7 @@
         "data": {
           "import_rate": "Import rate",
           "export_credit": "Export credit",
+          "time_of_use": "My price changes with the time of day",
           "service_charge": "Monthly service charge",
           "utility_name": "Utility name",
           "nominal_voltage": "Nominal grid voltage",
@@ -90,10 +91,34 @@
           "hv_act": "High-voltage Act threshold"
         },
         "data_description": {
+          "import_rate": "In dollars, for example 0.12 for 12¢. Add up everything on the bill that is charged per kWh. If your price changes during the day, enter the one for most hours; the others come next.",
+          "export_credit": "What you are paid per kWh sent to the grid. 0 if nothing.",
+          "time_of_use": "Turn on for a time-of-use plan. The next page asks for the hours and prices.",
           "service_charge": "Left out of the solar value, since you pay it either way.",
           "utility_name": "Used in advice such as asking your utility about line voltage.",
           "hv_act": "0 = automatic: read from your inverter's own over-voltage setting (264 V is assumed if it can't be read). Set a voltage only to override it.",
           "hv_watch": "0 = automatic: 4 V under the trip. Or set a voltage."
+        }
+      },
+      "tou": {
+        "title": "Time-of-use rates",
+        "description": "Add each rate from your utility's plan. Hours you don't add cost {price}, the import rate you just entered. A rate with two blocks of hours, such as 5 to 9 AM and 5 to 9 PM, goes in twice with the same name.\n\nIf two rates cover the same hours, the one higher in the list counts; drag to change the order. Leave the list empty for one price all day.",
+        "data": {
+          "tou_rates": "Rates",
+          "tou_holidays": "Holidays that count as a weekend",
+          "tou_observed": "When a holiday falls on a weekend"
+        },
+        "data_description": {
+          "tou_holidays": "Only the ones your utility names in its plan. Leave empty if it has none.",
+          "tou_observed": "Only matters for the holidays you picked."
+        }
+      },
+      "tou_check": {
+        "title": "Check your rates",
+        "description": "Compare this with your utility's plan.\n\n{plan}",
+        "menu_options": {
+          "tou_done": "This is right",
+          "tou": "Change something"
         }
       },
       "reauth_confirm": {
@@ -129,7 +154,11 @@
       "no_arrays": "Enter at least one array name.",
       "bad_mppt_limits": "Enter one number from 0 to 1000 per input, in the same order as the names.",
       "bad_strings": "Enter one whole number per input, in the same order as the names.",
-      "too_many_arrays": "An inverter has at most 3 solar inputs. Give strings that share an input one name, such as East + West."
+      "too_many_arrays": "An inverter has at most 3 solar inputs. Give strings that share an input one name, such as East + West.",
+      "rate_incomplete": "Every rate needs a name, a price and both times.",
+      "price_in_cents": "Prices are in dollars: enter 0.12 for 12 cents.",
+      "price_below_zero": "A price can't be below zero.",
+      "rate_never_used": "Never used, because rates higher in the list cover the same hours: {unused}. Drag it up, or change its hours."
     },
     "abort": {
       "already_configured": "This station is already set up.",
@@ -139,6 +168,13 @@
   "options": {
     "step": {
       "init": {
+        "title": "What do you want to change?",
+        "menu_options": {
+          "settings": "Report settings",
+          "prices": "Electricity prices"
+        }
+      },
+      "settings": {
         "title": "Report settings",
         "data": {
           "weekly_enabled": "Weekly report",
@@ -175,6 +211,41 @@
           "hv_act": "0 = automatic: read from your inverter's own over-voltage setting (264 V is assumed if it can't be read). Set a voltage only to override it.",
           "floor_entity": "An entity that holds your normal on-grid floor %, for example a reserve helper. Use it if automations raise the inverter's floor for a while (EV charging, storm holds). Leave empty to use the inverter's setting.",
           "data_source": "Monitor Center export downloads the full .xls log (most complete). Home Assistant history builds the report from the sensors EG4 Web Monitor already keeps, so the report makes no extra requests to EG4. EG4 Web Monitor keeps its own connection to EG4 as before."
+        }
+      },
+      "prices": {
+        "title": "Electricity prices",
+        "description": "Run the report again afterwards to see the new amounts.",
+        "data": {
+          "import_rate": "Import rate",
+          "export_credit": "Export credit",
+          "time_of_use": "My price changes with the time of day"
+        },
+        "data_description": {
+          "import_rate": "In dollars, for example 0.12 for 12¢. Add up everything on the bill that is charged per kWh. If your price changes during the day, enter the one for most hours; the others come next.",
+          "export_credit": "What you are paid per kWh sent to the grid. 0 if nothing.",
+          "time_of_use": "Turn on for a time-of-use plan. The next page asks for the hours and prices."
+        }
+      },
+      "tou": {
+        "title": "Time-of-use rates",
+        "description": "Add each rate from your utility's plan. Hours you don't add cost {price}, the import rate you just entered. A rate with two blocks of hours, such as 5 to 9 AM and 5 to 9 PM, goes in twice with the same name.\n\nIf two rates cover the same hours, the one higher in the list counts; drag to change the order. Leave the list empty for one price all day.",
+        "data": {
+          "tou_rates": "Rates",
+          "tou_holidays": "Holidays that count as a weekend",
+          "tou_observed": "When a holiday falls on a weekend"
+        },
+        "data_description": {
+          "tou_holidays": "Only the ones your utility names in its plan. Leave empty if it has none.",
+          "tou_observed": "Only matters for the holidays you picked."
+        }
+      },
+      "tou_check": {
+        "title": "Check your rates",
+        "description": "Compare this with your utility's plan.\n\n{plan}",
+        "menu_options": {
+          "tou_done": "This is right, save",
+          "tou": "Change something"
         }
       },
       "shared_battery": {
@@ -221,7 +292,11 @@
       "no_arrays": "Enter at least one array name.",
       "bad_strings": "Enter one whole number per input, in the same order as the names.",
       "too_many_arrays": "An inverter has at most 3 solar inputs. Give strings that share an input one name, such as East + West.",
-      "bad_mppt_limits": "Enter one number from 0 to 1000 per input, in the same order as the names."
+      "bad_mppt_limits": "Enter one number from 0 to 1000 per input, in the same order as the names.",
+      "rate_incomplete": "Every rate needs a name, a price and both times.",
+      "price_in_cents": "Prices are in dollars: enter 0.12 for 12 cents.",
+      "price_below_zero": "A price can't be below zero.",
+      "rate_never_used": "Never used, because rates higher in the list cover the same hours: {unused}. Drag it up, or change its hours."
     }
   },
   "selector": {
@@ -260,6 +335,63 @@
       "options": {
         "export": "Monitor Center export (cloud .xls)",
         "recorder": "Home Assistant history (no extra EG4 requests, needs EG4 Web Monitor)"
+      }
+    },
+    "tou_rate": {
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "As your utility calls it, for example Off-peak."
+        },
+        "price": {
+          "name": "Price",
+          "description": "In dollars, for example 0.08 for 8¢."
+        },
+        "start": {
+          "name": "From",
+          "description": "The same time in both fields means all day."
+        },
+        "end": {
+          "name": "Until",
+          "description": "Can be the next morning, for example 11 PM until 7 AM."
+        },
+        "days": {
+          "name": "Days",
+          "description": "Leave empty for every day. Saturday 1 AM counts as a weekend hour, even if the rate started on Friday night."
+        },
+        "months": {
+          "name": "Only in these months",
+          "description": "Leave empty for the whole year."
+        },
+        "credit": {
+          "name": "Paid for exports at this time",
+          "description": "Leave empty to use your export credit. With net metering at the full price, enter the same price as above."
+        }
+      }
+    },
+    "tou_holiday": {
+      "options": {
+        "new_year": "New Year's Day",
+        "mlk": "Martin Luther King Jr. Day",
+        "presidents": "Presidents' Day",
+        "good_friday": "Good Friday",
+        "memorial": "Memorial Day",
+        "juneteenth": "Juneteenth",
+        "independence": "Independence Day",
+        "labor": "Labor Day",
+        "columbus": "Columbus Day / Indigenous Peoples' Day",
+        "veterans": "Veterans Day",
+        "thanksgiving": "Thanksgiving Day",
+        "day_after_thanksgiving": "Day after Thanksgiving",
+        "christmas_eve": "Christmas Eve",
+        "christmas": "Christmas Day"
+      }
+    },
+    "tou_observed": {
+      "options": {
+        "none": "No extra day",
+        "sunday": "Sunday: the Monday after counts too",
+        "both": "Sunday: the Monday after. Saturday: the Friday before"
       }
     }
   },

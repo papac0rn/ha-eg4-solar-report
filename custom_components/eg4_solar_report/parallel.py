@@ -295,6 +295,7 @@ def build_report(
          "output_ceiling_kw": ceiling * len(logs) if ceiling else None},
         start, end,
     )
+    house.members = ctxs
 
     by_member = [[rule(c) for rule in analyzer.RULES] for c in ctxs]
     checks = []
