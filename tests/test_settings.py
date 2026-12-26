@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import re
 
 import pytest
@@ -44,3 +45,15 @@ def test_setup_asks_again_when_no_inverter_is_ticked():
     result = asyncio.run(flow.async_step_system({"inverters": [], "system_type": "Other", "parallel_count": 1, "gridboss": False}))
     assert result["step_id"] == "system"
     assert result["errors"] == {"inverters": "pick_inverter"}
+
+
+def test_loads_after_eg4_web_monitor():
+    """Both add-ons share the pylxpweb library, and EG4 Web Monitor pins its version.
+
+    Without this, Home Assistant can import the library here while it is still being replaced for
+    EG4 Web Monitor. On 2026-12-25 that kept both add-ons from loading after an update.
+    """
+    manifest = json.loads((PKG_DIR / "manifest.json").read_text(encoding="utf-8"))
+    assert "eg4_web_monitor" in manifest["after_dependencies"]
+    # It must stay optional: the report also works without EG4 Web Monitor
+    assert "eg4_web_monitor" not in manifest["dependencies"]
